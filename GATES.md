@@ -128,3 +128,10 @@
   - CHECK: `curl -s http://127.0.0.1:25599/api/screen/state` 记 `clientPingCount`，再 `curl -s -X POST http://127.0.0.1:25599/api/clientcommand -H "Content-Type: application/json" -d '{"command":"/aiscaffoldclient ping"}'`，最后再读一次
   - EXPECT: 返回 `{"ok":true,"executed":"client"}`；`clientPingCount` 比调用前多 1，聊天栏出现 `[aiscaffold] 客户端指令通道正常`
   - CWD: .
+
+## 用户设置还原（不悄悄改玩家自己的选项）
+
+- [ ] G31: 关掉失焦不暂停后能还原玩家原值
+  - CHECK: 先确认 `run/options.txt` 里 `pauseOnLostFocus:true`，`./gradlew runClient` 起来后日志出现「已关闭失焦自动暂停」；正常关掉游戏窗口退出，再看退出日志与 `run/options.txt`；`git diff --stat` 确认 `AiscaffoldClient.java` 与 `AiControl.java` 都动过
+  - EXPECT: `./gradlew build` 成功；退出日志出现「已还原「窗口失焦自动暂停」为玩家原值 pauseOnLostFocus=true（客户端退出）」；`options.txt` 里仍是 `pauseOnLostFocus:true`（玩家设置没被悄悄改掉）
+  - CWD: .

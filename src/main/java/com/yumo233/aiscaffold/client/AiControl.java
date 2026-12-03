@@ -46,6 +46,14 @@ public final class AiControl {
     private static volatile State STATE = State.IDLE;
     /** 有 AI 注入正在客户端线程上执行（>0 表示正在注入）。 */
     private static final AtomicInteger INJECTING = new AtomicInteger();
+    /**
+     * 玩家自己原本的 {@code options.pauseOnLostFocus}（进游戏时记一次，{@code null} 表示还没记到）。
+     * <p>我们只是<b>临时</b>把它压成 {@code false} 让 AI 在后台能继续 tick，
+     * 退出游戏或配置 {@code client.forceNoPause} 改回 {@code false} 时必须还原，
+     * 不能悄悄改掉玩家自己的设置。还原一次后置回 {@code null}，
+     * 下次需要压 {@code forceNoPause} 时重新记录当前值。
+     */
+    private static volatile Boolean originalPauseOnLostFocus;
 
     private AiControl() {
     }
@@ -322,22 +330,83 @@ public final class AiControl {
     /**
      * 每 tick 调一次（只是几个布尔比较，很轻）：{@code client.forceNoPause=true}
      * 时把 {@code options.pauseOnLostFocus} 压成 false，让失焦的集成服务器照常跑。
-     * 配置改了也自动生效。
+     * <p><b>不悄悄改玩家设置</b>：动手之前先把玩家原值记进
+     * {@link #originalPauseOnLostFocus}；配置被改回 {@code false} 时立刻还原一次
+     * （不用等退出游戏）。
      */
     public static void enforceNoPauseOnLostFocus() {
-        if (!ScaffoldConfig.snapshot().clientForceNoPause()) {
-            return;
-        }
         Minecraft mc = Minecraft.getInstance();
         // runData / 数据生成也跑在 Dist.CLIENT 上，但此时根本没有 Minecraft 实例，
         // 这里必须双重判空，否则模组构造阶段 NPE 直接让 runData 挂掉（G3）。
         if (mc == null || mc.options == null) {
             return;
         }
+        if (!ScaffoldConfig.snapshot().clientForceNoPause()) {
+            // 配置改回 false：立刻把玩家的原值还原回去，不等退出
+            restorePauseOnLostFocus(mc, "client.forceNoPause 已改为 false");
+            return;
+        }
+        rememberPauseOnLostFocus(mc);
         if (mc.options.pauseOnLostFocus) {
             mc.options.pauseOnLostFocus = false;
             LOGGER.info("已关闭失焦自动暂停（client.forceNoPause=true），窗口失焦时游戏照常 tick");
         }
+    }
+
+    /**
+     * 在<b>改动之前</b>记下玩家自己的 {@code pauseOnLostFocus}
+     * （{@code AiscaffoldClient.init()} 里先调一次，拿不到 Minecraft 实例时
+     * 由 {@link #enforceNoPauseOnLostFocus()} 在第一次 tick 补记）。
+     * 已记录过就保持第一次记到的值，不会被我们自己的 false 覆盖。
+     */
+    public static void rememberPauseOnLostFocus(Minecraft mc) {
+        if (mc == null || mc.options == null || originalPauseOnLostFocus != null) {
+            return;
+        }
+        originalPauseOnLostFocus = mc.options.pauseOnLostFocus;
+        LOGGER.debug("已记录玩家原设置 pauseOnLostFocus={}，退出时或关闭 forceNoPause 时还原",
+                originalPauseOnLostFocus);
+    }
+
+    /**
+     * 把 {@code pauseOnLostFocus} 还原成玩家原值。只还原一次（还原后清掉记录）。
+     * <p>玩家在会话里改过别的设置时原版会顺手 {@code options.save()}，
+     * 那样我们临时压下去的 false 已经写进 {@code options.txt} 了，
+     * 所以这里改完内存值还补一次 save，保证文件也回到原值。
+     *
+     * @return 真的改了东西才返回 {@code true}
+     */
+    public static boolean restorePauseOnLostFocus(Minecraft mc, String reason) {
+        Boolean original = originalPauseOnLostFocus;
+        if (original == null || mc == null || mc.options == null) {
+            return false;
+        }
+        originalPauseOnLostFocus = null;
+        if (mc.options.pauseOnLostFocus == original) {
+            // 本来就是这个值（玩家原本就是 false）：不动它
+            return false;
+        }
+        mc.options.pauseOnLostFocus = original;
+        try {
+            mc.options.save();
+        } catch (RuntimeException e) {
+            LOGGER.warn("还原 pauseOnLostFocus 后写回 options.txt 失败（内存值已还原）：{}", e.toString());
+        }
+        LOGGER.info("已还原「窗口失焦自动暂停」为玩家原值 pauseOnLostFocus={}（{}）", original, reason);
+        return true;
+    }
+
+    /** 客户端退出时由 {@code GameShuttingDownEvent} 调用。 */
+    public static void restorePauseOnLostFocusOnExit() {
+        if (!ScaffoldConfig.snapshot().clientForceNoPause()) {
+            return;
+        }
+        restorePauseOnLostFocus(Minecraft.getInstance(), "客户端退出");
+    }
+
+    /** 当前记录的玩家原值（{@code null} 表示没有需要还原的东西），给 {@code /api/control} 用。 */
+    public static Boolean originalPauseOnLostFocus() {
+        return originalPauseOnLostFocus;
     }
 
     // ==================================================================
@@ -356,6 +425,8 @@ public final class AiControl {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("state", STATE.name().toLowerCase(Locale.ROOT));
         out.put("forceNoPause", ScaffoldConfig.snapshot().clientForceNoPause());
+        // 还没到该还原的时候是 null；退出/关配置时会被还原并清空
+        out.put("originalPauseOnLostFocus", originalPauseOnLostFocus);
         out.put("label", overlayVisible() ? TakeoverOverlay.LABEL : "未接管");
         out.put("injected", isInjecting());
         return out;
