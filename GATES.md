@@ -100,9 +100,9 @@
   - EXPECT: 点击前后玩家位置与界面一致（人类输入被拦截）
   - CWD: .
 
-- [ ] G21: 点接管按钮拿回控制权，AI 可再接管
-  - CHECK: 人工点「接管」后 `curl -s http://127.0.0.1:25599/api/control` 的 `state`，随后再发一次 `POST /api/input/tap`
-  - EXPECT: 接管后 `state=human`；tap 后自动切回 `state=ai` 且不报错
+- [ ] G21: 人点接管后 AI 不会自动抢回
+  - CHECK: 人工点「接管」后 `curl -s http://127.0.0.1:25599/api/control` 的 `state`；再 `curl -s -X POST http://127.0.0.1:25599/api/input/tap -H "Content-Type: application/json" -d '{"x":640,"y":360}'` 看返回；随后 `curl -s -X POST http://127.0.0.1:25599/api/control -H "Content-Type: application/json" -d '{"state":"ai"}'` 再 tap
+  - EXPECT: 接管后 `state=human` 且 tap 返回 `human_control`（AI 输入被拒）；显式 `state=ai` 后 tap 正常执行、按钮重新出现
   - CWD: .
 
 - [ ] G22（关键）: 截图不含接管按钮
