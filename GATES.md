@@ -116,3 +116,15 @@
   - CHECK: AI 态下 `POST /api/input/tap` 打接管按钮矩形中心（连打 3 次），每次后 `curl -s http://127.0.0.1:25599/api/control`
   - EXPECT: `state` 始终为 `ai`（AI 的自动化点击穿透到下面游戏内容，触发不了接管）；`/api/screen/ui` 里不含接管按钮节点
   - CWD: .
+
+## 指令直通（不经过聊天框）
+
+- [ ] G25: `/api/clientcommand` 能发服务端指令
+  - CHECK: 在游戏内 `curl -s -X POST http://127.0.0.1:25599/api/clientcommand -H "Content-Type: application/json" -d '{"command":"/time set day"}'`，随后 `curl -s http://127.0.0.1:25599/api/state`
+  - EXPECT: 返回 `{"ok":true,"executed":"server"}`；`/api/state` 的 `world.time` 落在 0–12000（白天）
+  - CWD: .
+
+- [ ] G26: `/api/clientcommand` 能发客户端指令
+  - CHECK: `curl -s http://127.0.0.1:25599/api/screen/state` 记 `clientPingCount`，再 `curl -s -X POST http://127.0.0.1:25599/api/clientcommand -H "Content-Type: application/json" -d '{"command":"/aiscaffoldclient ping"}'`，最后再读一次
+  - EXPECT: 返回 `{"ok":true,"executed":"client"}`；`clientPingCount` 比调用前多 1，聊天栏出现 `[aiscaffold] 客户端指令通道正常`
+  - CWD: .
