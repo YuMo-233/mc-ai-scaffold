@@ -131,12 +131,12 @@ public final class JsonUtil {
             String head = trimmed.substring(0, space);
             String tail = trimmed.substring(space + 1).trim();
             Map<String, Object> map = readObject(tail);
-            String name = firstNonBlank(head, (String) map.get("name"), (String) map.get("function"));
+            String name = firstNonBlank(head, (String) map.get("name"), (String) map.get("function"), (String) map.get("fn"));
             Object args = map.containsKey("args") ? map.get("args") : map.get("arguments");
             return new CallRequest(name, asArgs(args, map, name));
         }
         Map<String, Object> map = readObject(trimmed);
-        String name = firstNonBlank((String) map.get("name"), (String) map.get("function"));
+        String name = firstNonBlank((String) map.get("name"), (String) map.get("function"), (String) map.get("fn"));
         Object args = map.containsKey("args") ? map.get("args") : map.get("arguments");
         return new CallRequest(name, asArgs(args, map, name));
     }

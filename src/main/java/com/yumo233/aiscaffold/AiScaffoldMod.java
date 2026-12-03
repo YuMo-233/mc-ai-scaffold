@@ -1,5 +1,6 @@
 package com.yumo233.aiscaffold;
 
+import com.yumo233.aiscaffold.builtin.DiscoveryFunctions;
 import com.yumo233.aiscaffold.builtin.ServerFunctions;
 import com.yumo233.aiscaffold.builtin.WorldFunctions;
 import com.yumo233.aiscaffold.command.ScaffoldCommand;
@@ -48,6 +49,9 @@ public final class AiScaffoldMod {
 
         modEventBus.addListener(this::onCommonSetup);
         modEventBus.addListener(this::onConfigEvent);
+        // @ScaffoldExpose 扫描必须等到「所有模组的类都能加载」之后，
+        // 也就是 FMLLoadCompleteEvent（构造器阶段别人的类还 load 不出来）
+        modEventBus.addListener(this::onLoadComplete);
         // RegisterCommandsEvent / 服务器生命周期都是游戏总线事件，不是 mod 总线
         NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this::onServerStarting);
@@ -69,6 +73,7 @@ public final class AiScaffoldMod {
         int before = registry.size();
         WorldFunctions.registerAll(registry);
         ServerFunctions.registerAll(registry);
+        DiscoveryFunctions.registerAll(registry);
         LOGGER.info("AI Scaffold 内置函数注册完成，共 {} 个", registry.size() - before);
     }
 
@@ -78,6 +83,16 @@ public final class AiScaffoldMod {
 
     private void onCommonSetup(FMLCommonSetupEvent event) {
         LOGGER.info("AI Scaffold common setup 完成，已注册函数 {} 个", FunctionRegistry.instance().size());
+    }
+
+    /**
+     * 加载收尾：此时所有模组的 ClassLoader 都就绪，
+     * 可以安全地反射加载 {@code @ScaffoldExpose} 标注的方法了。
+     */
+    private void onLoadComplete(net.neoforged.fml.event.lifecycle.FMLLoadCompleteEvent event) {
+        com.yumo233.aiscaffold.core.ExposeScanner.scan();
+        // G42 自检：注解挂载完成之后，再手动注册同名函数，验证「覆盖而不是报错」
+        ScaffoldSelfTest.registerManualOverrides();
     }
 
     /** 配置加载 / 重载完成后刷新运行时快照。 */

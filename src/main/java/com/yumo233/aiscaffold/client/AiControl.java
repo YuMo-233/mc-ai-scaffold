@@ -4,6 +4,9 @@ import com.yumo233.aiscaffold.config.ScaffoldConfig;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
@@ -54,6 +57,11 @@ public final class AiControl {
      * 下次需要压 {@code forceNoPause} 时重新记录当前值。
      */
     private static volatile Boolean originalPauseOnLostFocus;
+    /**
+     * 人类光标上一帧是否停在接管按钮上（只在 AI 态有意义）。
+     * <p>悬停音效要靠它做<b>边沿检测</b>：false→true 才响一次，避免每 tick 连播。
+     */
+    private static volatile boolean hover;
 
     private AiControl() {
     }
@@ -130,7 +138,15 @@ public final class AiControl {
             return;
         }
         STATE = next;
+        if (next != State.AI) {
+            // 离开 AI 态：按钮不再画，悬停状态跟着清掉，下次进 AI 不会误判成「还在悬停」
+            hover = false;
+        }
         LOGGER.info("控制权切换：{} -> {}（{}）", previous, next, reason);
+        if (next == State.AI) {
+            // 只有真的发生切换才响（IDLE→AI / HUMAN→AI），每 tick 不会重复播
+            playSoundLater(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5F, 1.0F, "switch-to-ai");
+        }
     }
 
     /** 释放指针（AI 态：人类移动鼠标不转视角、不点到界面）。 */
@@ -144,7 +160,9 @@ public final class AiControl {
     /** 锁定指针（HUMAN 态回到正常游戏体验）。 */
     private static void grabMouseIfIdle() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.mouseHandler != null && mc.screen != null && mc.getOverlay() == null
+        // 反了会出事：只在「没有界面、没有叠加层」时抓指针（= 在游戏里打游戏），
+        // 标题界面/背包界面这种 screen != null 的时候必须让指针自由移动。
+        if (mc.mouseHandler != null && mc.screen == null && mc.getOverlay() == null
                 && !mc.mouseHandler.isMouseGrabbed()) {
             mc.mouseHandler.grabMouse();
         }
@@ -266,6 +284,9 @@ public final class AiControl {
             return false;
         }
         ClientThread.runOnClient(AiControl::grabMouseIfIdle);
+        // 本方法只会在客户端线程被调用（ScreenEvent.MouseButtonPressed.Pre），
+        // 所以直接播，不需要再套一层 ClientThread.runOnClient
+        playSound(SoundEvents.UI_BUTTON_CLICK.value(), 1.0F, 1.0F, "takeover-click");
         logSwitch(State.HUMAN, "人类点击接管按钮");
         return true;
     }
@@ -321,6 +342,70 @@ public final class AiControl {
                 mc.mouseHandler.grabMouse();
             }
         }
+        updateHover(mc);
+    }
+
+    /**
+     * 悬停检测（每 tick 一次，纯读 {@code mouseHandler.xpos()/ypos()} 与窗口尺寸）。
+     *
+     * <p>用<b>边沿检测</b>：只有 {@code false → true} 那一下才播提示音，
+     * 鼠标停在按钮上不会每 tick 响。判定结果缓存在 {@link #hover} 里，
+     * 供 {@code TakeoverOverlay} 换配色、{@code /api/control} 查询。
+     */
+    private static void updateHover(Minecraft mc) {
+        boolean now = STATE == State.AI && hitTest(mc);
+        if (now == hover) {
+            return;
+        }
+        hover = now;
+        LOGGER.info("接管按钮悬停：{} -> {}（hitTest 边沿检测{})", !now, now,
+                now ? "，播 UI_BUTTON_CLICK vol=0.35" : "");
+        if (now) {
+            playSound(SoundEvents.UI_BUTTON_CLICK.value(), 0.35F, 1.0F, "hover-enter");
+        }
+    }
+
+    /** 人类光标是否停在接管按钮上（上一 tick 的结果）。 */
+    public static boolean hover() {
+        return hover;
+    }
+
+    // ==================================================================
+    // 音效（#48）：受 client.soundEnabled 控制
+    // ==================================================================
+
+    /**
+     * 播一个界面音效。调用方负责保证在客户端线程上（tick / 输入事件都是）。
+     *
+     * <p>三处调用点：悬停进入（vol 0.35）、人类点击接管（vol 1.0）、
+     * 控制权切到 AI（vol 0.5）。{@code client.soundEnabled=false} 时一处都不播。
+     *
+     * <p>这里对 {@code Minecraft} / {@code SoundManager} 双重判空：模组构造阶段
+     * 与 runData 都没有真正的客户端实例（v1 在这里 NPE 过）。
+     */
+    private static void playSound(SoundEvent sound, float volume, float pitch, String label) {
+        if (!ScaffoldConfig.snapshot().clientSoundEnabled()) {
+            LOGGER.debug("client.soundEnabled=false，跳过 {} 音效", label);
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getSoundManager() == null) {
+            return;
+        }
+        mc.getSoundManager().play(SimpleSoundInstance.forUI(sound, pitch, volume));
+        LOGGER.debug("播放 {} 音效 vol={} pitch={}", label, volume, pitch);
+    }
+
+    /**
+     * 同上，但调用方可能不在客户端线程（{@link #set(String)} 是从 HTTP 线程进来的）。
+     * 状态切换音走这条。
+     */
+    private static void playSoundLater(SoundEvent sound, float volume, float pitch, String label) {
+        if (!ScaffoldConfig.snapshot().clientSoundEnabled()) {
+            LOGGER.debug("client.soundEnabled=false，跳过 {} 音效", label);
+            return;
+        }
+        ClientThread.runOnClient(() -> playSound(sound, volume, pitch, label));
     }
 
     // ==================================================================
@@ -425,6 +510,8 @@ public final class AiControl {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("state", STATE.name().toLowerCase(Locale.ROOT));
         out.put("forceNoPause", ScaffoldConfig.snapshot().clientForceNoPause());
+        out.put("soundEnabled", ScaffoldConfig.snapshot().clientSoundEnabled());
+        out.put("hover", hover);
         // 还没到该还原的时候是 null；退出/关配置时会被还原并清空
         out.put("originalPauseOnLostFocus", originalPauseOnLostFocus);
         out.put("label", overlayVisible() ? TakeoverOverlay.LABEL : "未接管");
