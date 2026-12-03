@@ -87,3 +87,32 @@
 ## 只能人工看（客户端层）
 
 - [ ] G18: 游戏窗口最小化或失焦时，tap 依然生效，且用户鼠标键盘没被抢。
+
+## AI 接管层（失焦不暂停 + 接管按钮 + 人类输入拦截）
+
+- [ ] G19: 失焦不暂停
+  - CHECK: 进单人世界后，隔几秒两次 `curl -s http://127.0.0.1:25599/api/state` 比 `world.time`
+  - EXPECT: 两次 `time` 不同（窗口失焦也不暂停）
+  - CWD: .
+
+- [ ] G20: AI 操作时人类点击/拖动不影响 AI
+  - CHECK: 发一次 `POST /api/input/tap` 进入 AI 态后，人工在窗口里点几下/拖几把，再比 `/api/state` 的 `player.x/y/z` 与 `/api/screen/ui` 的 `screen`
+  - EXPECT: 点击前后玩家位置与界面一致（人类输入被拦截）
+  - CWD: .
+
+- [ ] G21: 点接管按钮拿回控制权，AI 可再接管
+  - CHECK: 人工点「接管」后 `curl -s http://127.0.0.1:25599/api/control` 的 `state`，随后再发一次 `POST /api/input/tap`
+  - EXPECT: 接管后 `state=human`；tap 后自动切回 `state=ai` 且不报错
+  - CWD: .
+
+- [ ] G22（关键）: 截图不含接管按钮
+  - CHECK: AI 态下 `curl -s -o ai.png http://127.0.0.1:25599/api/screen/shot`，取接管按钮中心点像素；再切 human 态截一张同位置
+  - EXPECT: 两张图该点像素不同（按钮在截图图层之上，不进帧缓冲）
+  - CWD: .
+
+- [ ] G23: 接管按钮在屏幕顶部居中、文字清晰、AI 操作时始终可见，点一下即把控制权交回人类（人工看）。
+
+- [ ] G24: AI 点不到接管按钮
+  - CHECK: AI 态下 `POST /api/input/tap` 打接管按钮矩形中心（连打 3 次），每次后 `curl -s http://127.0.0.1:25599/api/control`
+  - EXPECT: `state` 始终为 `ai`（AI 的自动化点击穿透到下面游戏内容，触发不了接管）；`/api/screen/ui` 里不含接管按钮节点
+  - CWD: .
