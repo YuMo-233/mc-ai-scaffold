@@ -1,0 +1,305 @@
+package com.yumo233.aiscaffold.client;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import com.yumo233.aiscaffold.core.ScaffoldServer;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
+
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * 输入注入（spec §4）。
+ * <p>
+ * 只用游戏内部事件通道，不碰操作系统级键鼠（不做 Robot / SendInput / CGEvent）：
+ * <ul>
+ *     <li>有界面打开：直接调 {@link Screen#mouseClicked}/{@code mouseReleased}/{@code mouseDragged}/
+ *     {@code keyPressed}/{@code charTyped}。</li>
+ *     <li>没有界面（在世界里）：鼠标走 {@code MultiPlayerGameMode}（左键破坏/攻击，右键使用），
+ *     键盘走 {@link net.minecraft.client.KeyboardHandler#keyPress(long, int, int, int, int)}。</li>
+ * </ul>
+ * 所有方法都在**流线程**上跑，需要碰客户端状态时通过 {@link ClientThread#callOnClient} 跳线程，
+ * 因此等待 tick 不会卡住渲染。
+ */
+public final class InputInjector {
+
+    /** 按下到松开之间的等待 tick 数。 */
+    private static final int PRESS_HOLD_TICKS = 1;
+
+    private InputInjector() {
+    }
+
+    // ------------------------------------------------------------------
+    // tap
+    // ------------------------------------------------------------------
+
+    /** 点一下（左键）。 */
+    public static Map<String, Object> tap(int x, int y) throws Exception {
+        return tap(x, y, KeyCodes.MOUSE_LEFT);
+    }
+
+    /** 点一下指定鼠标键。 */
+    public static Map<String, Object> tap(int x, int y, int button) throws Exception {
+        return guarded("client.tap", () -> tapInternal(x, y, button));
+    }
+
+    private static Map<String, Object> tapInternal(int x, int y, int button) throws Exception {
+        Minecraft minecraft = Minecraft.getInstance();
+        Screen screen = ClientThread.callOnClient(() -> Minecraft.getInstance().screen);
+        if (screen != null) {
+            ClientThread.callOnClient(() -> {
+                Screen current = Minecraft.getInstance().screen;
+                if (current != null) {
+                    current.mouseClicked(x, y, button);
+                }
+                return null;
+            });
+            ClientThread.waitTicks(PRESS_HOLD_TICKS);
+            ClientThread.callOnClient(() -> {
+                Screen current = Minecraft.getInstance().screen;
+                if (current != null) {
+                    current.mouseReleased(x, y, button);
+                }
+                return null;
+            });
+        } else {
+            ClientThread.callOnClient(() -> {
+                worldClick(minecraft, button);
+                return null;
+            });
+            ClientThread.waitTicks(PRESS_HOLD_TICKS);
+        }
+        Map<String, Object> out = ok();
+        out.put("x", x);
+        out.put("y", y);
+        out.put("button", button);
+        out.put("mode", screen == null ? "world" : "screen");
+        return out;
+    }
+
+    /** 世界内点击：左键破坏/攻击，右键使用物品。 */
+    private static void worldClick(Minecraft minecraft, int button) {
+        if (minecraft.player == null || minecraft.gameMode == null) {
+            return;
+        }
+        HitResult hit = minecraft.hitResult;
+        if (button == KeyCodes.MOUSE_RIGHT) {
+            if (hit instanceof BlockHitResult blockHit) {
+                minecraft.gameMode.useItemOn(minecraft.player, InteractionHand.MAIN_HAND, blockHit);
+            } else {
+                minecraft.gameMode.useItem(minecraft.player, InteractionHand.MAIN_HAND);
+            }
+        } else if (hit instanceof BlockHitResult blockHit) {
+            minecraft.gameMode.startDestroyBlock(blockHit.getBlockPos(), blockHit.getDirection());
+            minecraft.gameMode.stopDestroyBlock();
+        } else if (hit instanceof EntityHitResult entityHit) {
+            minecraft.gameMode.attack(minecraft.player, entityHit.getEntity());
+        }
+        minecraft.player.swing(InteractionHand.MAIN_HAND);
+    }
+
+    // ------------------------------------------------------------------
+    // swipe
+    // ------------------------------------------------------------------
+
+    /** 从 (x1,y1) 拖到 (x2,y2)，{@code durationMs} 内分 {@code max(2, durationMs/50)} 段。 */
+    public static Map<String, Object> swipe(int x1, int y1, int x2, int y2, int durationMs) throws Exception {
+        return guarded("client.swipe", () -> swipeInternal(x1, y1, x2, y2, durationMs));
+    }
+
+    private static Map<String, Object> swipeInternal(int x1, int y1, int x2, int y2, int durationMs) throws Exception {
+        int segments = Math.max(2, Math.max(durationMs, 100) / 50);
+        Screen screen = ClientThread.callOnClient(() -> Minecraft.getInstance().screen);
+        Map<String, Object> out = ok();
+        out.put("segments", segments);
+        if (screen == null) {
+            // 世界里没有「拖拽」概念，退化成一次点击（避免瞎转镜头）
+            tap(x2, y2);
+            out.put("mode", "world");
+            out.put("degraded", "tap");
+            return out;
+        }
+        ClientThread.callOnClient(() -> {
+            Screen current = Minecraft.getInstance().screen;
+            if (current != null) {
+                current.mouseClicked(x1, y1, KeyCodes.MOUSE_LEFT);
+            }
+            return null;
+        });
+        ClientThread.waitTicks(1);
+        double lastX = x1;
+        double lastY = y1;
+        for (int index = 1; index <= segments; index++) {
+            double ratio = (double) index / segments;
+            double currentX = x1 + (x2 - x1) * ratio;
+            double currentY = y1 + (y2 - y1) * ratio;
+            double dragX = currentX - lastX;
+            double dragY = currentY - lastY;
+            lastX = currentX;
+            lastY = currentY;
+            ClientThread.callOnClient(() -> {
+                Screen current = Minecraft.getInstance().screen;
+                if (current != null) {
+                    current.mouseDragged(currentX, currentY, KeyCodes.MOUSE_LEFT, dragX, dragY);
+                }
+                return null;
+            });
+            ClientThread.waitTicks(1);
+        }
+        ClientThread.callOnClient(() -> {
+            Screen current = Minecraft.getInstance().screen;
+            if (current != null) {
+                current.mouseReleased(x2, y2, KeyCodes.MOUSE_LEFT);
+            }
+            return null;
+        });
+        out.put("mode", "screen");
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // key
+    // ------------------------------------------------------------------
+
+    /** 按一个键：{@code KEYCODE_E} 或裸名 {@code E}/{@code ESC}/{@code ENTER}。 */
+    public static Map<String, Object> key(String rawKey) throws Exception {
+        return guarded("client.key", () -> keyInternal(rawKey));
+    }
+
+    private static Map<String, Object> keyInternal(String rawKey) throws Exception {
+        Integer glfwCode = KeyCodes.resolve(rawKey);
+        if (glfwCode == null) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", false);
+            out.put("error", "unknown_key");
+            out.put("key", rawKey);
+            return out;
+        }
+        int code = glfwCode;
+        Minecraft minecraft = Minecraft.getInstance();
+        boolean hasScreen = ClientThread.callOnClient(() -> Minecraft.getInstance().screen != null);
+        if (hasScreen) {
+            ClientThread.callOnClient(() -> {
+                Screen current = Minecraft.getInstance().screen;
+                if (current != null) {
+                    current.keyPressed(code, 0, 0);
+                }
+                return null;
+            });
+            ClientThread.waitTicks(PRESS_HOLD_TICKS);
+            ClientThread.callOnClient(() -> {
+                Screen current = Minecraft.getInstance().screen;
+                if (current != null) {
+                    current.keyReleased(code, 0, 0);
+                }
+                return null;
+            });
+        } else {
+            ClientThread.callOnClient(() -> {
+                long window = Minecraft.getInstance().getWindow().getWindow();
+                Minecraft.getInstance().keyboardHandler.keyPress(window, code, 0, 1, 0);
+                return null;
+            });
+            ClientThread.waitTicks(PRESS_HOLD_TICKS);
+            ClientThread.callOnClient(() -> {
+                long window = Minecraft.getInstance().getWindow().getWindow();
+                Minecraft.getInstance().keyboardHandler.keyPress(window, code, 0, 0, 0);
+                return null;
+            });
+        }
+        Map<String, Object> out = ok();
+        out.put("key", rawKey == null ? null : rawKey.toUpperCase(Locale.ROOT));
+        out.put("code", code);
+        out.put("mode", hasScreen ? "screen" : "keyboard");
+        // 顺便把已绑定键的 KeyMapping 状态复位，防止卡在按下状态
+        resetKeyMappings(minecraft, code);
+        return out;
+    }
+
+    private static void resetKeyMappings(Minecraft minecraft, int glfwCode) {
+        try {
+            InputConstants.Key key = InputConstants.Type.KEYSYM.getOrCreate(glfwCode);
+            KeyMapping.set(key, false);
+        } catch (Throwable throwable) {
+            ScaffoldServer.LOGGER.debug("aiscaffold 复位键位失败: {}", throwable.toString());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // text
+    // ------------------------------------------------------------------
+
+    /** 输入文本；没有界面时先按 T 打开聊天栏再逐字符输入。 */
+    public static Map<String, Object> text(String text) throws Exception {
+        return guarded("client.text", () -> textInternal(text));
+    }
+
+    private static Map<String, Object> textInternal(String text) throws Exception {
+        String value = text == null ? "" : text;
+        Minecraft minecraft = Minecraft.getInstance();
+        boolean openedChat = false;
+        Screen screen = ClientThread.callOnClient(() -> Minecraft.getInstance().screen);
+        if (screen == null) {
+            key("T");
+            // 等聊天界面打开（最多 1 秒）
+            long deadline = System.currentTimeMillis() + 1000L;
+            while (System.currentTimeMillis() < deadline) {
+                Screen current = ClientThread.callOnClient(() -> Minecraft.getInstance().screen);
+                if (current instanceof ChatScreen) {
+                    break;
+                }
+                ClientThread.waitTicks(1);
+            }
+            openedChat = true;
+        }
+        ClientThread.callOnClient(() -> {
+            Screen current = Minecraft.getInstance().screen;
+            if (current == null) {
+                return null;
+            }
+            for (char character : value.toCharArray()) {
+                current.charTyped(character, 0);
+            }
+            return null;
+        });
+        Map<String, Object> out = ok();
+        out.put("text", value);
+        out.put("length", value.length());
+        out.put("openedChat", openedChat);
+        return out;
+    }
+
+    /**
+     * 注入闸门：HUMAN 控制权下直接拒绝（{@code human_control}），
+     * 否则标记「正在注入」——注入期间人类输入不拦截、接管按钮也不响应
+     * （spec §13.4 注入隔离）。
+     */
+    private static <T> T guarded(String action, Injection<T> body) throws Exception {
+        AiControl.requireAi(action);
+        AiControl.beginInjection();
+        try {
+            return body.run();
+        } finally {
+            AiControl.endInjection();
+        }
+    }
+
+    /** 允许抛受检异常的注入动作。 */
+    @FunctionalInterface
+    private interface Injection<T> {
+        T run() throws Exception;
+    }
+
+    static Map<String, Object> ok() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        return out;
+    }
+}

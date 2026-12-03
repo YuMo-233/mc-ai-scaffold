@@ -1,12 +1,26 @@
 package com.yumo233.aiscaffold;
 
-import org.slf4j.Logger;
-
-import com.mojang.logging.LogUtils;
+import com.yumo233.aiscaffold.builtin.ServerFunctions;
+import com.yumo233.aiscaffold.builtin.WorldFunctions;
+import com.yumo233.aiscaffold.command.ScaffoldCommand;
+import com.yumo233.aiscaffold.config.ScaffoldConfig;
+import com.yumo233.aiscaffold.core.FunctionRegistry;
+import com.yumo233.aiscaffold.core.ScaffoldServer;
 
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.config.ModConfig;
+import net.neoforged.fml.event.config.ModConfigEvent;
+import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.server.ServerStartingEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+
+import org.slf4j.Logger;
+
+import com.mojang.logging.LogUtils;
 
 /**
  * AI Scaffold —— Minecraft 版 ADB（Android Debug Bridge）。
@@ -19,12 +33,74 @@ import net.neoforged.fml.common.Mod;
  */
 @Mod(AiScaffoldMod.MODID)
 public final class AiScaffoldMod {
+
     /** 模组 id。 */
     public static final String MODID = "aiscaffold";
     /** 日志。 */
     public static final Logger LOGGER = LogUtils.getLogger();
 
     public AiScaffoldMod(IEventBus modEventBus, ModContainer modContainer) {
-        LOGGER.info("AI Scaffold 已加载");
+        // 配置：config/aiscaffold.toml，端口 / 开关 / token / 任务上限
+        modContainer.registerConfig(ModConfig.Type.COMMON, ScaffoldConfig.SPEC);
+
+        // 别的模组在 FMLCommonSetupEvent 之前就能注册函数，所以内置函数在这里就注册好
+        registerBuiltins();
+
+        modEventBus.addListener(this::onCommonSetup);
+        modEventBus.addListener(this::onConfigEvent);
+        // RegisterCommandsEvent / 服务器生命周期都是游戏总线事件，不是 mod 总线
+        NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(this::onServerStarting);
+        NeoForge.EVENT_BUS.addListener(this::onServerStopping);
+
+        // 客户端控制层：只在物理客户端初始化。专用服务器上这个分支不执行，
+        // client 包里的类（引用 net.minecraft.client.*）永远不会被加载。
+        if (net.neoforged.fml.loading.FMLEnvironment.dist == net.neoforged.api.distmarker.Dist.CLIENT) {
+            com.yumo233.aiscaffold.client.AiscaffoldClient.init();
+        }
+    }
+
+    /**
+     * 注册内置函数。放在构造函数里而不是 common setup，是为了让客户端侧
+     * （进世界前）也能看到完整的函数表。
+     */
+    private static void registerBuiltins() {
+        FunctionRegistry registry = FunctionRegistry.instance();
+        int before = registry.size();
+        WorldFunctions.registerAll(registry);
+        ServerFunctions.registerAll(registry);
+        LOGGER.info("AI Scaffold 内置函数注册完成，共 {} 个", registry.size() - before);
+    }
+
+    // ------------------------------------------------------------------
+    // 事件接线
+    // ------------------------------------------------------------------
+
+    private void onCommonSetup(FMLCommonSetupEvent event) {
+        LOGGER.info("AI Scaffold common setup 完成，已注册函数 {} 个", FunctionRegistry.instance().size());
+    }
+
+    /** 配置加载 / 重载完成后刷新运行时快照。 */
+    private void onConfigEvent(ModConfigEvent event) {
+        ScaffoldConfig.update(ScaffoldConfig.SPEC);
+        ScaffoldConfig.Snapshot snapshot = ScaffoldConfig.snapshot();
+        LOGGER.info("AI Scaffold 配置已生效：HTTP {} 端口 {} token {} maxTasks {}",
+                snapshot.httpEnabled() ? "启用" : "关闭",
+                snapshot.httpPort(),
+                snapshot.httpToken().isEmpty() ? "未设置" : "已设置",
+                snapshot.schedulerMaxTasks());
+    }
+
+    private void onRegisterCommands(RegisterCommandsEvent event) {
+        ScaffoldCommand.register(event.getDispatcher());
+        LOGGER.info("AI Scaffold 已注册 /scaffold 指令");
+    }
+
+    private void onServerStarting(ServerStartingEvent event) {
+        ScaffoldServer.start(event.getServer());
+    }
+
+    private void onServerStopping(ServerStoppingEvent event) {
+        ScaffoldServer.onServerStopping();
     }
 }

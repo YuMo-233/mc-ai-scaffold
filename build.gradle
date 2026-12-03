@@ -180,6 +180,7 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
             mod_version            : mod_version,
     ]
     inputs.properties replaceProperties
+    filteringCharset = "UTF-8"   // 模板里有中文，必须按 UTF-8 读+写，否则 FML 解析 mods.toml 会 MalformedInputException
     expand replaceProperties
     from "src/main/templates"
     into "build/generated/sources/modMetadata"
