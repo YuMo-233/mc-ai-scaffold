@@ -51,3 +51,39 @@
 - [ ] G9: 进游戏 `/scaffold list`、`/scaffold state` 能正常显示，不卡聊天。
 - [ ] G10: 进游戏 `/scaffold call mc.getBlock {"x":0,"y":64,"z":0}` 能用。
 - [ ] G11: 端口被占用时只打警告、游戏不崩。
+
+## 客户端控制层（ADB 风格，需要客户端窗口）
+
+- [ ] G12: 截图是 PNG 且尺寸对
+  - CHECK: 先启动 `./gradlew runClient --console=plain`，进到世界里，另开终端执行 `curl -s -o shot.png -w "%{http_code}" http://127.0.0.1:25599/api/screen/shot`
+  - EXPECT: 输出 `200`，且 `file shot.png` 是 PNG
+  - CWD: .
+
+- [ ] G13: 控件树能列出来
+  - CHECK: 标题界面 `curl -s http://127.0.0.1:25599/api/screen/ui`，进背包后同上
+  - EXPECT: 标题界面至少 1 个 `type=Button`；背包界面的 `screen` 含 `InventoryScreen` 且至少 1 个 `type=Slot`
+  - CWD: .
+
+- [ ] G14: 点按钮能跳界面
+  - CHECK: `curl -s -X POST http://127.0.0.1:25599/api/input/tap -H "Content-Type: application/json" -d '{"x":640,"y":180}'` 后看 `/api/screen/ui` 的 screen
+  - EXPECT: 标题界面点「单人游戏」后 `screen` 变为 `SelectWorldScreen`（坐标按实际按钮位置调）
+  - CWD: .
+
+- [ ] G15: 按 E 开/关背包
+  - CHECK: `curl -s -X POST http://127.0.0.1:25599/api/input/key -H "Content-Type: application/json" -d '{"key":"KEYCODE_E"}'`
+  - EXPECT: 世界内执行后 `/api/screen/ui` 的 `screen` 含 `InventoryScreen`，再按一次恢复为 `null`
+  - CWD: .
+
+- [ ] G16: 打字能发聊天
+  - CHECK: `curl -s -X POST http://127.0.0.1:25599/api/input/text -H "Content-Type: application/json" -d '{"text":"scaffold hello"}'` 再 `curl -s -X POST http://127.0.0.1:25599/api/input/key -H "Content-Type: application/json" -d '{"key":"KEYCODE_ENTER"}'`
+  - EXPECT: 游戏里出现「scaffold hello」这条聊天消息
+  - CWD: .
+
+- [ ] G17: 进存档 / 退世界
+  - CHECK: `curl -s -X POST http://127.0.0.1:25599/api/game/create -H "Content-Type: application/json" -d '{"name":"scaffold测试"}'` 再 `curl -s http://127.0.0.1:25599/api/state`
+  - EXPECT: `/api/state` 的 `player` 非 null；随后 `curl -s -X POST http://127.0.0.1:25599/api/game/leave` 能退回标题界面
+  - CWD: .
+
+## 只能人工看（客户端层）
+
+- [ ] G18: 游戏窗口最小化或失焦时，tap 依然生效，且用户鼠标键盘没被抢。
