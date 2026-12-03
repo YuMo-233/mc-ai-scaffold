@@ -23,7 +23,8 @@ out/
 .settings
 .springBeans
 .sts4-cache
-bin/
+bin/*
+!bin/mcadb.cmd
 !**/src/**/bin/
 
 ### VS Code ###
