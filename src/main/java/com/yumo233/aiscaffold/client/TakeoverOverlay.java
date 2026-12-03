@@ -44,6 +44,16 @@ public final class TakeoverOverlay {
     /** 文字带的底色（保证任何背景上都看得清）。 */
     private static final int COLOR_TEXT_BAND = 0xB0000000;
 
+    // ---- 悬停态（#48）：主体提亮一档、顶部高光加粗变实心、按钮下方多一条强调线 ----
+    /** 悬停时的按钮主体：比 {@link #COLOR_BODY} 亮一档的蓝。 */
+    private static final int COLOR_BODY_HOVER = 0xE01E4E86;
+    /** 悬停时的正文（纯白，和常态区分开）。 */
+    private static final int COLOR_TEXT_HOVER = 0xFFFFFFFF;
+    /** 悬停时按钮下方的强调线。 */
+    private static final int COLOR_UNDERLINE = 0xFF4DA6FF;
+    /** 悬停时顶部高光的厚度（常态 1px）。 */
+    private static final int HOVER_TOP_BAR = 2;
+
     private TakeoverOverlay() {
     }
 
@@ -120,23 +130,37 @@ public final class TakeoverOverlay {
         RenderSystem.applyModelViewMatrix();
     }
 
+    /**
+     * 画按钮。
+     *
+     * <p>悬停态来自 {@link AiControl#hover()}（它每 tick 用 {@link AiControl#hitTest}
+     * 算一次并做边沿检测），所以这里纯粹是上色，不做任何判定 —— 保证
+     * 「亮起来」和「点了会接管」用的是同一个矩形（{@link #isInside}）。
+     */
     private static void draw(GuiGraphics graphics, Minecraft minecraft) {
         int guiWidth = minecraft.getWindow().getGuiScaledWidth();
         int x0 = left(guiWidth);
         int y0 = top();
         int x1 = x0 + WIDTH;
         int y1 = y0 + HEIGHT;
+        boolean hover = AiControl.hover();
 
         // 外描边 → 主体 → 顶部高光
         graphics.fill(x0 - 1, y0 - 1, x1 + 1, y1 + 1, COLOR_OUTLINE);
-        graphics.fill(x0, y0, x1, y1, COLOR_BODY);
-        graphics.fill(x0, y0, x1, y0 + 1, COLOR_ACCENT);
+        graphics.fill(x0, y0, x1, y1, hover ? COLOR_BODY_HOVER : COLOR_BODY);
+        graphics.fill(x0, y0, x1, y0 + (hover ? HOVER_TOP_BAR : 1), COLOR_ACCENT);
+        if (hover) {
+            // 悬停专属：按钮下方一条 2px 强调线，让「能点」这件事在任何背景上都明显
+            graphics.fill(x0, y1 + 3, x1, y1 + 5, COLOR_UNDERLINE);
+        }
 
-        int textWidth = minecraft.font.width(LABEL);
+        boolean showHoverHint = hover && minecraft.level == null && minecraft.screen != null;
+        String label = showHoverHint ? LABEL + " · 松开即交还" : LABEL;
+        int textWidth = minecraft.font.width(label);
         int textX = x0 + (WIDTH - textWidth) / 2;
         int textY = y0 + (HEIGHT - minecraft.font.lineHeight) / 2 + 1;
         // 文字后面垫一条深色带，白字在任何背景上都清晰（G23「文字清晰」）
         graphics.fill(textX - 2, textY - 1, textX + textWidth + 2, textY + minecraft.font.lineHeight - 1, COLOR_TEXT_BAND);
-        graphics.drawString(minecraft.font, LABEL, textX, textY, COLOR_TEXT, true);
+        graphics.drawString(minecraft.font, label, textX, textY, hover ? COLOR_TEXT_HOVER : COLOR_TEXT, true);
     }
 }

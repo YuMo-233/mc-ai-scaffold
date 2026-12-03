@@ -25,6 +25,7 @@ public final class ScaffoldConfig {
     public static final ModConfigSpec.ConfigValue<String> HTTP_TOKEN;
     public static final ModConfigSpec.IntValue SCHEDULER_MAX_TASKS;
     public static final ModConfigSpec.BooleanValue CLIENT_FORCE_NO_PAUSE;
+    public static final ModConfigSpec.BooleanValue CLIENT_SOUND_ENABLED;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder()
@@ -59,6 +60,9 @@ public final class ScaffoldConfig {
                 .comment("强制关闭「窗口失焦自动暂停」，让 AI 在后台也能继续 tick。",
                         "对应 Minecraft.getInstance().options.pauseOnLostFocus = false。")
                 .define("forceNoPause", true);
+        CLIENT_SOUND_ENABLED = builder
+                .comment("接管按钮的悬停 / 点击 / 状态切换提示音。关掉后一处都不播（调试静音用）。")
+                .define("soundEnabled", true);
         builder.pop();
 
         SPEC = builder.build();
@@ -70,10 +74,10 @@ public final class ScaffoldConfig {
 
     /** 一份不可变配置快照。 */
     public record Snapshot(boolean httpEnabled, int httpPort, String httpToken, int schedulerMaxTasks,
-                           boolean clientForceNoPause) {
+                           boolean clientForceNoPause, boolean clientSoundEnabled) {
     }
 
-    private static final Snapshot DEFAULT = new Snapshot(true, 25599, "", 1000, true);
+    private static final Snapshot DEFAULT = new Snapshot(true, 25599, "", 1000, true, true);
 
     private static volatile Snapshot snapshot = DEFAULT;
 
@@ -90,7 +94,8 @@ public final class ScaffoldConfig {
                     HTTP_PORT.get(),
                     HTTP_TOKEN.get() == null ? "" : HTTP_TOKEN.get().trim(),
                     SCHEDULER_MAX_TASKS.get(),
-                    CLIENT_FORCE_NO_PAUSE.get()
+                    CLIENT_FORCE_NO_PAUSE.get(),
+                    CLIENT_SOUND_ENABLED.get()
             );
         } catch (RuntimeException e) {
             // 配置还没加载 / 值未初始化时保持默认值，不能让游戏崩

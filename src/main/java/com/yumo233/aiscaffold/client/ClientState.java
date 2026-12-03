@@ -43,6 +43,9 @@ public final class ClientState {
         entry.put("mouseY", round2(scaledMouseY(minecraft)));
         // 指令直通自测靶子的计数器：/aiscaffoldclient ping 执行一次 +1（spec §4.4 / G26）
         entry.put("clientPingCount", ClientDebugState.pingCount());
+        // AI 态会释放指针（人类移动鼠标不转视角），HUMAN 态在游戏里重新抓住；
+        // 调试 / 门禁（G34）需要一个不靠猜的读数。
+        entry.put("mouseGrabbed", minecraft.mouseHandler != null && minecraft.mouseHandler.isMouseGrabbed());
         return entry;
     }
 

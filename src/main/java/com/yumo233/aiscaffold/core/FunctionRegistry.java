@@ -31,6 +31,8 @@ import java.util.regex.Pattern;
  */
 public final class FunctionRegistry {
 
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("AI Scaffold");
+
     /** 函数名必须带命名空间：{@code modid.函数名}。 */
     private static final Pattern NAME_PATTERN = Pattern.compile("^[a-z0-9_]+\\.[a-zA-Z0-9_]+$");
 
@@ -56,6 +58,9 @@ public final class FunctionRegistry {
      * @param builtin     是否是本模组自带的内置函数（{@code mc.*} / {@code client.*}）
      * @param mod         注册者命名空间（内置函数是 {@code aiscaffold}）
      * @param scope       服务端作用域还是客户端作用域
+     * @param exposed     是否由 {@code @ScaffoldExpose} 注解自动挂载。
+     *                    这类条目可以被同名的手动 {@code register} 覆盖（G42），
+     *                    普通条目重复注册仍然报错。
      */
     public record RegisteredFunction(
             String name,
@@ -64,7 +69,8 @@ public final class FunctionRegistry {
             ScaffoldFunction function,
             boolean builtin,
             String mod,
-            Scope scope
+            Scope scope,
+            boolean exposed
     ) {
         public RegisteredFunction {
             params = params == null ? List.of() : List.copyOf(params);
@@ -84,6 +90,10 @@ public final class FunctionRegistry {
             map.put("builtin", builtin);
             map.put("mod", mod);
             map.put("scope", scope == Scope.CLIENT ? "client" : "server");
+            if (exposed) {
+                // 只在为 true 时输出，保证内置 / 手动注册函数的 JSON 形态一个字节都不变（G40）
+                map.put("exposed", true);
+            }
             return map;
         }
     }
@@ -104,11 +114,33 @@ public final class FunctionRegistry {
             throw new IllegalArgumentException(
                     "invalid function name: " + name + " (expected modid.functionName, e.g. worldbox.spawnCitizen)");
         }
-        RegisteredFunction entry = new RegisteredFunction(name, description, params, function, builtin, mod, scope);
+        RegisteredFunction entry = new RegisteredFunction(name, description, params, function, builtin, mod, scope, false);
         RegisteredFunction previous = functions.putIfAbsent(name, entry);
-        if (previous != null) {
+        if (previous == null) {
+            return;
+        }
+        if (!previous.exposed()) {
+            // 保护：内置函数被注册两次之类的问题必须立刻炸出来（v1 真踩过）
             throw new IllegalArgumentException("function already registered: " + name);
         }
+        // 注解挂上去的是「平台层」，手动 register 是「业务层」：业务层覆盖平台层，不报错（G42）
+        functions.put(name, entry);
+        LOGGER.debug("{} 已由 @ScaffoldExpose 挂载，被手动注册覆盖", name);
+    }
+
+    /**
+     * 注册一个由 {@code @ScaffoldExpose} 注解自动挂载的函数。
+     *
+     * <p>与 {@link #register} 的唯一区别：同名条目<b>可以</b>被覆盖，
+     * 且这条记录带 {@code exposed=true}（之后手动 {@code register} 同名函数会覆盖它而不报错）。
+     */
+    public void registerExposed(String name, String description, List<Param> params,
+                                ScaffoldFunction function, String mod, Scope scope) {
+        Objects.requireNonNull(function, "function");
+        if (name == null || !NAME_PATTERN.matcher(name).matches()) {
+            throw new IllegalArgumentException("invalid function name: " + name);
+        }
+        functions.put(name, new RegisteredFunction(name, description, params, function, false, mod, scope, true));
     }
 
     /**

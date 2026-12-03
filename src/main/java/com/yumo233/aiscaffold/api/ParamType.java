@@ -65,8 +65,21 @@ public enum ParamType {
     BOOLEAN("boolean") {
         @Override
         public Object coerce(JsonElement el) {
-            if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) throw bad(el);
-            return el.getAsBoolean();
+            // 允许 true/false、1/0、以及字符串 "true"/"false" —— AI 写 JSON 时
+            // 很常把开关写成一个数字，拒绝它只会平白多一轮往返。
+            if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isBoolean()) {
+                return el.getAsBoolean();
+            }
+            BigDecimal bd = asDecimal(el);
+            if (bd != null && (bd.signum() == 0 || bd.compareTo(BigDecimal.ONE) == 0)) {
+                return bd.signum() != 0;
+            }
+            if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+                String s = el.getAsJsonPrimitive().getAsString().trim();
+                if ("true".equalsIgnoreCase(s) || "1".equals(s)) return Boolean.TRUE;
+                if ("false".equalsIgnoreCase(s) || "0".equals(s)) return Boolean.FALSE;
+            }
+            throw bad(el);
         }
     },
 

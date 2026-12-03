@@ -3,6 +3,7 @@ package com.yumo233.aiscaffold.core;
 import com.google.gson.JsonObject;
 import com.yumo233.aiscaffold.api.ScaffoldApi;
 import com.yumo233.aiscaffold.api.Scope;
+import com.yumo233.aiscaffold.builtin.DiscoveryFunctions;
 import com.yumo233.aiscaffold.builtin.ServerFunctions;
 import com.yumo233.aiscaffold.builtin.WorldFunctions;
 import com.yumo233.aiscaffold.config.ScaffoldConfig;
@@ -120,6 +121,8 @@ public final class ScaffoldServer {
             return -1;
         }
         self.registerBuiltins();
+        // @ScaffoldExpose 扫描是幂等的：这里兜一次，保证函数表在 HTTP 起来之前就是完整的
+        ExposeScanner.scan();
         HttpApiServer http = new HttpApiServer(resolvePort(cfg.httpPort()), cfg.httpToken());
         if (!http.start()) {
             // 端口被占 / 网络栈报错：只打一条警告，游戏照常跑
@@ -252,6 +255,17 @@ public final class ScaffoldServer {
         return INSTANCE.httpServer != null && INSTANCE.httpServer.isRunning();
     }
 
+    /** 世界是否已加载（专用服务器 / 集成服务器）。注解函数碰世界时要用。 */
+    public static boolean hasWorld() {
+        return INSTANCE.server != null;
+    }
+
+    /** 当前线程是不是服务端线程。注解函数用来决定要不要再包一层 {@link #callOnServerThread}。 */
+    public static boolean isServerThread() {
+        MinecraftServer srv = INSTANCE.server;
+        return srv != null && srv.getRunningThread() == Thread.currentThread();
+    }
+
     /** 当前实际监听的端口，没起来返回 -1。 */
     public static int httpPort() {
         HttpApiServer http = INSTANCE.httpServer;
@@ -274,6 +288,7 @@ public final class ScaffoldServer {
         }
         WorldFunctions.registerAll(ScaffoldApi.registry());
         ServerFunctions.registerAll(ScaffoldApi.registry());
+        DiscoveryFunctions.registerAll(ScaffoldApi.registry());
         LOGGER.info("[AI Scaffold] 已注册 {} 个内置函数（mc.* 前缀）。", ScaffoldApi.registry().size());
     }
 

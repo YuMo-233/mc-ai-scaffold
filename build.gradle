@@ -207,6 +207,9 @@ publishing {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8' // Use the UTF-8 charset for Java compilation
+    // 保留方法参数名：@ScaffoldExpose 挂函数时参数 schema 才能用真名（tag/x/y/z），
+    // 不然只能退化成 arg0/arg1。别人的模组没开这个开关也没关系，扫描器会退回位置名。
+    options.compilerArgs << '-parameters'
 }
 
 // IDEA no longer automatically downloads sources/javadoc jars for dependencies, so we need to explicitly enable the behavior.

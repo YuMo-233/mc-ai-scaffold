@@ -135,3 +135,79 @@
   - CHECK: 先确认 `run/options.txt` 里 `pauseOnLostFocus:true`，`./gradlew runClient` 起来后日志出现「已关闭失焦自动暂停」；正常关掉游戏窗口退出，再看退出日志与 `run/options.txt`；`git diff --stat` 确认 `AiscaffoldClient.java` 与 `AiControl.java` 都动过
   - EXPECT: `./gradlew build` 成功；退出日志出现「已还原「窗口失焦自动暂停」为玩家原值 pauseOnLostFocus=true（客户端退出）」；`options.txt` 里仍是 `pauseOnLostFocus:true`（玩家设置没被悄悄改掉）
   - CWD: .
+
+## 接管按钮反馈（悬停高亮 + 音效，Item #48）
+
+- [ ] G32: 鼠标悬在接管按钮上时走高亮分支
+  - CHECK: `./gradlew runClient`（端口用 `-Daiscaffold.port=25601`），进 AI 态后把鼠标移到按钮矩形内，日志里找「接管按钮悬停」；`curl -s http://127.0.0.1:25601/api/control` 看 `hover` 字段
+  - EXPECT: `./gradlew build` 成功；日志出现 `接管按钮悬停：false -> true`；`/api/control` 的 `hover` 变成 `true`（鼠标移出后回到 `false`，且不会每 tick 重复打印）
+  - CWD: .
+
+- [ ] G33: 三处音效都接在 `client.soundEnabled` 上
+  - CHECK: `grep -n "UI_BUTTON_CLICK\|EXPERIENCE_ORB_PICKUP" src/main/java/com/yumo233/aiscaffold/client/AiControl.java`；再把 `run/config/aiscaffold-common.toml` 的 `[client] soundEnabled` 改成 `false` 重启，重复悬停 / 点击 / 切 AI
+  - EXPECT: 代码里能看到三处播放（悬停进入 `UI_BUTTON_CLICK` vol 0.35、点击接管 `UI_BUTTON_CLICK` vol 1.0、切到 AI `EXPERIENCE_ORB_PICKUP` vol 0.5）；`soundEnabled=false` 时日志出现「跳过 … 音效」且没有声音
+  - CWD: .
+
+- [ ] G34: AI 态下点击不改玩家视角
+  - CHECK: 进 AI 态，记 `curl -s http://127.0.0.1:25601/api/state` 里的 `player.yaw/pitch`，`POST /api/input/tap` 打屏幕中心 20 次，再读一次
+  - EXPECT: `yaw/pitch` 变化都在 ±0.001 之内（AI 操作期间人类鼠标输入被拦住）
+  - CWD: .
+
+- [ ] G35: AI 态下点标题界面不生效
+  - CHECK: 回到标题界面并进 AI 态，`POST /api/input/tap` 打「单人游戏」按钮矩形 5 次，每次后读 `/api/screen/ui`
+  - EXPECT: `screen` 始终是 `TitleScreen`（AI 的点击穿透到标题界面，不会被当成玩家的界面操作）
+  - CWD: .
+
+## 发现层（mc.mods / mc.registry，Item #49）
+
+- [ ] G36: `mc.mods` 能列出全部已加载模组
+  - CHECK: `curl -s -X POST http://127.0.0.1:25601/api/call -H "Content-Type: application/json" -d '{"fn":"mc.mods"}'`
+  - EXPECT: `{"ok":true,...}`，`mods` 里同时有 `"id":"minecraft"` 与 `"id":"aiscaffold"`，每条含 `id/displayName/version/side/scaffoldFunctions/registry`
+  - CWD: .
+
+- [ ] G37: `mc.registry` 默认只给统计
+  - CHECK: `curl -s -X POST http://127.0.0.1:25601/api/call -H "Content-Type: application/json" -d '{"fn":"mc.registry","args":{"mod":"minecraft"}}'`
+  - EXPECT: `types` 里各 type 的计数总和 ≤ 5000；响应里不含任何条目名（没有 `items`/`sample` 这种带 `namespace:path` 的数组）
+  - CWD: .
+
+- [ ] G38: `mc.registry` 的 `full=1` 能给条目名
+  - CHECK: `curl -s -X POST http://127.0.0.1:25601/api/call -H "Content-Type: application/json" -d '{"fn":"mc.registry","args":{"mod":"minecraft","type":"item","full":1}}'`（工单原写法是 `mod":"aiscaffold"`，见报告说明）
+  - EXPECT: `total ≥ 100`，`items` 里每条都是 `minecraft:` 开头的 `namespace:path`
+  - CWD: .
+
+- [ ] G39: 标题界面（没有世界）也能查发现层
+  - CHECK: 停在标题界面，确认 `/api/state` 的 `world` 为 `false`，再 `curl -s -X POST http://127.0.0.1:25601/api/call -H "Content-Type: application/json" -d '{"fn":"mc.mods"}'` 并计时
+  - EXPECT: 仍然 `{"ok":true,...}`，且响应时间 < 2s（不碰 `SingleplayerServer`，不 NPE）
+  - CWD: .
+
+- [ ] G40: 加发现层不回归
+  - CHECK: `./gradlew build` + `curl -s http://127.0.0.1:25601/api/functions`，并跑 G1–G26
+  - EXPECT: build 成功；原有的 24 个函数（12 `mc.*` + 12 `client.*`）行为与 `builtin/mod/scope/params` 字段完全不变，只多出 `mc.mods` 与 `mc.registry` 两个（客户端合计 26 个）；G1–G26 全绿
+  - CWD: .
+
+## 注解自动挂函数（@ScaffoldExpose，Item #50）
+
+- [ ] G41: `@ScaffoldExpose` 的方法能自动变成函数并调用
+  - CHECK: `curl -s http://127.0.0.1:25601/api/functions | grep exposeProbe`，再 `curl -s -X POST http://127.0.0.1:25601/api/call -H "Content-Type: application/json" -d '{"name":"aiscaffold.exposeProbe","args":{"tag":"hello"}}'`
+  - EXPECT: 函数表里有 `aiscaffold.exposeProbe`（带 `"exposed":true`）；调用返回 `{"ok":true,"result":{"tag":"hello","n":1}}`；日志有「已挂载注解函数」
+  - CWD: .
+
+- [ ] G42: 注解函数可以被手动注册覆盖
+  - CHECK: `ScaffoldSelfTest.registerManualOverrides()` 在扫描之后用 `ScaffoldApi.register` 注册同名 `aiscaffold.overrideProbe`；`curl -s -X POST http://127.0.0.1:25601/api/call -H "Content-Type: application/json" -d '{"name":"aiscaffold.overrideProbe","args":{"tag":"x"}}'`，再看 `/api/functions`
+  - EXPECT: 启动不抛 `function already registered`；函数表里只有一条 `aiscaffold.overrideProbe` 且不再带 `"exposed":true`；调用返回 `{"ok":true,"result":{"from":"manual","tag":"x"}}`
+  - CWD: .
+
+- [ ] G43: 没注解的方法不会被挂上
+  - CHECK: `curl -s http://127.0.0.1:25601/api/functions | grep unannotatedProbe`
+  - EXPECT: 没有任何输出（`ScaffoldSelfTest.unannotatedProbe` 是 public static 但没有注解，必须被忽略）
+  - CWD: .
+
+- [ ] G44: 非静态的注解方法被拒绝
+  - CHECK: `grep -n "annotatedInstanceProbe" run/logs/latest.log`，并确认 `/api/functions` 里没有它
+  - EXPECT: 日志出现 `ScaffoldSelfTest.annotatedInstanceProbe 不是 static，@ScaffoldExpose 拒绝非静态方法` 的 WARN；函数表里没有 `aiscaffold.annotatedInstanceProbe`
+  - CWD: .
+
+- [ ] G45: 加注解层不回归
+  - CHECK: `./gradlew build` + `./gradlew runData`，再跑 G1–G44
+  - EXPECT: 两条命令都成功；G1–G44 全绿，`dependencies {}` 仍为空、jar 里没有 `META-INF/jarjar/`
+  - CWD: .
