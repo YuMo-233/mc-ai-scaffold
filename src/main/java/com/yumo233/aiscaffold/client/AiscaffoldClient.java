@@ -65,6 +65,11 @@ public final class AiscaffoldClient {
         // 内置客户端指令 /aiscaffoldclient ping|status（指令直通自测靶子）
         ClientCommands.register();
 
+        // 记录玩家自己的「失焦自动暂停」设置，再进 tick 循环。
+        // 这时候 Minecraft 实例可能还没建出来（mod 构造早于 Minecraft 构造），
+        // 那就由 enforceNoPauseOnLostFocus() 在第一个 tick 补记——顺序永远是
+        // 「先记录原值，再压成 false」，退出时才能还原回去。
+        AiControl.rememberPauseOnLostFocus(Minecraft.getInstance());
         AiControl.enforceNoPauseOnLostFocus();
         ScaffoldServer.LOGGER.info("[AI Scaffold] 客户端控制层就绪：{} 个 client.* 函数，AI 接管层已挂载", count);
     }
@@ -101,7 +106,11 @@ public final class AiscaffoldClient {
     }
 
     private static void onShuttingDown(GameShuttingDownEvent event) {
-        // NeoForge 21.1 没有 ClientStoppingEvent，客户端退出统一走 GameShuttingDownEvent
+        // NeoForge 21.1 没有 ClientStoppingEvent / FMLClientStoppingEvent，
+        // 客户端退出统一走 GameShuttingDownEvent（由 Minecraft.stop() 在关窗时抛出），
+        // 这就是「Minecraft 的 onClose 路径」。
+        // 先把玩家自己的 pauseOnLostFocus 还原回去，再停服务（G31）。
+        AiControl.restorePauseOnLostFocusOnExit();
         ScaffoldServer.stopAll();
     }
 
