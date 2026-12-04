@@ -211,3 +211,27 @@
   - CHECK: `./gradlew build` + `./gradlew runData`，再跑 G1–G44
   - EXPECT: 两条命令都成功；G1–G44 全绿，`dependencies {}` 仍为空、jar 里没有 `META-INF/jarjar/`
   - CWD: .
+
+## mcadb 命令行客户端（bin/mcadb.cmd）
+
+清单：Windows 单文件 `bin/mcadb.cmd`，cmd 引导段 + 内嵌 UTF-8 PowerShell 尾段，零构建零依赖，HTTP 走系统自带 `curl.exe`。子命令 `devices / status / functions / call / command / shot / ui / control`，`-s <id>` 选实例。退出码：0 成功、1 参数错、2 连不上、3 服务端 `ok:false`。只连 `127.0.0.1`；注册表默认 `%APPDATA%\aiscaffold\instances.json`，可用 `AISCAFFOLD_HOME` 覆盖（值应为含 `instances.json` 的目录，对齐 `-Daiscaffold.home`）。
+
+- [ ] G27: mcadb 能列实例并调用函数
+  - CHECK: 先起一个客户端实例（`./gradlew runClient`），再执行 `bin/mcadb.cmd devices`，然后 `bin/mcadb.cmd call mc.getBlock '{"x":0,"y":64,"z":0}'`
+  - EXPECT: `devices` 打印表头 `ID PORT SIDE WORLD PLAYER` 且含当前实例一行（如 id 为玩家名 `Dev`、port 25599）；`call` 输出 `"ok":  true` 且带 `block` 字段，退出码 0
+  - CWD: .
+
+- [ ] G28: 实例选择规则（0 / 1 / 多）
+  - CHECK: (a) 空注册表：`mkdir -p .tmp-g28-empty && AISCAFFOLD_HOME=.tmp-g28-empty bin/mcadb.cmd devices`；(b) 单实例：`bin/mcadb.cmd status`（只有一个实例时省略 `-s`）；(c) 多实例：造两份条目后不给 `-s`，`mkdir -p .tmp-g28-two && printf '%s' '[{"id":"alpha","port":25601,"side":"client","world":"w1","player":"Alice","startedAt":1,"pid":4},{"id":"beta","port":25602,"side":"client","world":"w2","player":"Bob","startedAt":2,"pid":4}]' > .tmp-g28-two/instances.json && AISCAFFOLD_HOME=.tmp-g28-two bin/mcadb.cmd devices && AISCAFFOLD_HOME=.tmp-g28-two bin/mcadb.cmd status`
+  - EXPECT: (a) 输出「没有运行中的实例」，退出码 0；(b) 正常返回 `{"ok":true,...}`，退出码 0；(c) `devices` 列出 alpha 与 beta 两行；`status` 不给 `-s` 时报「检测到多个实例，请用 -s <id> 指定」并列出候选 alpha/beta，退出码 1；再加 `-s alpha` 则按该实例端口连（若端口无监听则退出码 2）
+  - CWD: .
+
+- [ ] G29: 截图落盘 + 接管往返
+  - CHECK: `bin/mcadb.cmd shot -o a.png`；然后 `bin/mcadb.cmd control human`，`bin/mcadb.cmd control`，`bin/mcadb.cmd call client.tap '{"x":10,"y":10}'`，最后 `bin/mcadb.cmd control ai`
+  - EXPECT: `a.png` 前 4 字节为 PNG 魔数 `89 50 4E 47`（文件类型确为 PNG）；`control human` 返回 `"state": "human"` 且 `control` 读回 `human`；HUMAN 下 `call client.tap` 返回 `"ok": false`、`"error": "human_control"`，退出码 3；`control ai` 复位为 `ai`，退出码 0
+  - CWD: .
+
+- [ ] G30: 双击可用、中文不乱码、帮助可读（人工）
+  - CHECK: 在资源管理器里双击 `bin/mcadb.cmd`（等价于无参运行），或终端执行 `bin/mcadb.cmd -h`
+  - EXPECT: 窗口正常启动并打印帮助，中文标题/用法不出现「豆腐块」或问号乱码；无参双击时窗口以 `pause` 停留不秒关；帮助列出 8 个子命令与退出码说明，退出码 0
+  - CWD: .
