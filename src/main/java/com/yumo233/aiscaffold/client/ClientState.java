@@ -46,6 +46,9 @@ public final class ClientState {
         // AI 态会释放指针（人类移动鼠标不转视角），HUMAN 态在游戏里重新抓住；
         // 调试 / 门禁（G34）需要一个不靠猜的读数。
         entry.put("mouseGrabbed", minecraft.mouseHandler != null && minecraft.mouseHandler.isMouseGrabbed());
+        // Q6 靶子：自绘界面替身（/aiscaffoldclient aui）收到了多少文本和点击。
+        // 字段只增不改，替身没开时是 {open:false, typed:"", clicks:0}。
+        entry.put("selfDrawn", SelfDrawnTestScreen.snapshot());
         return entry;
     }
 

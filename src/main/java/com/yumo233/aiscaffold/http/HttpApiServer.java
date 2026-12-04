@@ -328,10 +328,13 @@ public final class HttpApiServer implements HttpHandler {
         }
         Map<String, Object> args = new LinkedHashMap<>(request.args() == null ? Map.of() : request.args());
         // 允许把参数直接写在 query string 上：/api/call?name=mc.getBlock&x=0&y=64&z=0
-        args.putAll(queryParams(exchange.getRequestURI()));
-        args.remove("name");
-        args.remove("function");
-        args.remove("args");
+        // query 里的 name/function/fn/args 属于「调用语法」，合并时就地丢弃；
+        // body 里显式 args 子对象中的同名键（比如 client.createWorld 的 name）必须保留。
+        queryParams(exchange.getRequestURI()).forEach((key, value) -> {
+            if (!JsonUtil.isCallSyntaxKey(key)) {
+                args.put(key, value);
+            }
+        });
         Object result = ScaffoldServer.invokeFunction(request.name(), args);
         sendResult(exchange, result);
     }
