@@ -27,7 +27,7 @@ version="${mod_version}" #mandatory
 displayName="${mod_name}" #mandatory
 
 # The authors of the mod, displayed in the mod UI (optional)
-authors="郁子酱社区 (YuMo233)"
+authors="郁子酱 (YuMo233)"
 
 # A URL to a page where users can find out more about this mod (optional)
 displayURL="https://github.com/YuMo-233/mc-ai-scaffold"
