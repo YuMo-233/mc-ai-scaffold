@@ -235,3 +235,58 @@
   - CHECK: 在资源管理器里双击 `bin/mcadb.cmd`（等价于无参运行），或终端执行 `bin/mcadb.cmd -h`
   - EXPECT: 窗口正常启动并打印帮助，中文标题/用法不出现「豆腐块」或问号乱码；无参双击时窗口以 `pause` 停留不秒关；帮助列出 8 个子命令与退出码说明，退出码 0
   - CWD: .
+
+## 开发性能模组档（P1–P5）
+
+开发环境的 `run*` 任务默认加载性能模组；`-PnoPerfMods` 一键关掉，回到纯净环境。
+门禁照常在**装模组的环境**下跑，每条给出两档结果；任一条出现「带模组红 / 纯净绿」必须两个结果并列照抄，
+不许改测试迁就。
+
+- Sodium `0.8.13+mc1.21.1`（`maven.modrinth:sodium`，**仅客户端**）
+- FerriteCore `7.0.3`（`maven.modrinth:ferrite-core`，双端）
+- C2ME `0.4.0-alpha.0.124+1.21.1`（`maven.modrinth:c2me-neoforge`，双端）
+
+三条只进开发运行时（Sodium → `clientAdditionalRuntimeClasspath`，FerriteCore/C2ME → `localRuntime`），
+禁 `implementation`、禁 `jarJar`：发布 jar 必须与开关无关、字节级一致（本仓库零依赖，`META-INF/jarjar/` 必须仍是 0）。
+
+| # | 命令 | 期望 | 结果 |
+|---|---|---|---|
+| P1 | `rm -rf src/generated/resources/.cache` 后 `./gradlew clean build` 与 `./gradlew clean build -PnoPerfMods` | 两档 jar 逐字节相同；`META-INF/jarjar/` 计数相同（**基线 0**）；jar 内无性能模组条目 | ✅ 两档均 185,425 B / sha256 `68134ec4…76402558f` / jarjar 0 / `unzip -l \| grep -icE 'sodium\|ferrite\|c2me'` = 0。与改动前基线三份 `cmp` 全 IDENTICAL |
+| P2 | `./gradlew runClient --console=plain` → 再 `./gradlew runClient -PnoPerfMods --console=plain` | 默认档日志读到三个模组版本、`mc.mods` 能列出来；纯净档三个都 0 命中 | ✅ 默认档 Mod List 29 条，含 `Sodium 0.8.13+mc1.21.1` / `Ferrite Core 7.0.3` / `Concurrent Chunk Management Engine 0.4.0-alpha.0.124+1.21.1`（`grep -cE 'ferritecore\|c2me\|sodium'` = 1239）；纯净档 Mod List 3 条、同一条 grep = 0 |
+| P3 | `./gradlew runData` / `runData -PnoPerfMods` / `runGameTestServer` / `runGameTestServer -PnoPerfMods` | 四条都 `BUILD SUCCESSFUL`，两档游戏内行为一致 | ✅ 15s / 13s / 16s / 14s，全 EXIT=0。默认档 runData 与 GameTest 各 24 条 Mod List（`grep -cE 'ferritecore\|c2me'` = 669 / 700），**无 Sodium**；纯净档均 3 条、grep = 0。`No test functions were given!`（本仓库没有 GameTest 用例）**两档各 1 条，基线既有** |
+| P4 | 默认档 `runClient` 里经 HTTP 造世界 + 打字 + 开界面，用 `/api/screen/shot` 取证 | 画面正常、输入框能进字、界面能开；纯净档同场景同画面 | ✅ `docs/debug_shots/perf-client-01-world.png`（世界正常渲染，非黑非倒置）、`perf-client-02-typing.png`（聊天栏输入框里有 `SODIUMOK`，`client.text` 返回 `openedChat:true`）、`perf-client-03-inventory.png`（CreativeModeInventoryScreen，`<Dev> SODIUMOK` 已发出）、`perf-client-04-sodium-video.png`（视频设置被 Sodium 接成 `VideoSettingsScreen`，侧栏 Sodium 0.8.13）；对照 `pure-client-02-vanilla-video.png`（原版 `VideoSettingsScreen`，无 Sodium 条目） |
+| P5 | 默认档客户端跑着，`curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot` | 返回非全黑 PNG | ✅ HTTP 200，272,325 B，854×480，平均 RGB `[109.5, 117.9, 133.9]`，非黑像素 404,137/409,920 = 98.6%（`docs/debug_shots/perf-client-01-world.png`） |
+
+P4/P5 的特别之处：本仓库**自己就带 HTTP 接口**，不需要像别的仓库那样往里塞工具 jar。
+
+- 端口默认 25599（`ScaffoldConfig.java:43` `defineInRange("port", 25599, 1, 65535)`；优先级 `-Daiscaffold.port` > toml > 默认）。
+  跑之前先 `curl -s http://127.0.0.1:25599/api/health` 确认 `"ok":true` 再往下做。
+- 造世界 / 打字 / 开界面全走 `POST /api/call`，体形状是 `{"name":"client.createWorld","args":{…}}`；
+  扁平传参会报 `no such function: <名字>`。
+- 截图走 `/api/screen/shot`（`http/HttpApiServer.java:430`，故意不含接管按钮），二进制造世界后立刻抓第一张。
+
+一个会咬人的坑（和 yumoai 一样）：`runData` 会生成空目录 `src/generated/resources/.cache`，
+它会被打进 jar 成一条目录条目，让 jar 变大（yumoai 那边 +92 字节）。比 P1 之前先
+`rm -rf src/generated/resources/.cache`。
+
+复跑 P1–P3：
+
+```bash
+rm -rf src/generated/resources/.cache
+./gradlew clean build --console=plain && cp build/libs/aiscaffold-1.0.0.jar /tmp/perf.jar
+./gradlew clean build -PnoPerfMods --console=plain && cmp /tmp/perf.jar build/libs/aiscaffold-1.0.0.jar && echo IDENTICAL
+./gradlew runData --console=plain
+./gradlew runData -PnoPerfMods --console=plain
+./gradlew runGameTestServer --console=plain
+./gradlew runGameTestServer -PnoPerfMods --console=plain
+```
+
+复跑 P4/P5：
+
+```bash
+./gradlew runClient --console=plain            # 等 /api/health 出 "ok":true
+printf '{"name":"client.createWorld","args":{"seed":"12345","gamemode":"creative"}}' > /tmp/w.json
+curl -s --ssl-no-revoke -X POST -H "Content-Type: application/json" --data-binary @/tmp/w.json http://127.0.0.1:25599/api/call
+curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
+./gradlew runClient -PnoPerfMods --console=plain   # 同场景重跑一遍
+```
