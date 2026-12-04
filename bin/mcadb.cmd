@@ -17,7 +17,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*
 set "EC=%errorlevel%"
 del "%PS1%" 2>nul
 rem Double-click (no args) would close the window before the help can be read.
-if "%~1"=="" pause
+rem Only pause when the window would actually vanish: stdin must be a real
+rem console. Piped/redirected invocations (scripts, "| head", CI) skip it.
+if "%~1"=="" (
+  powershell -NoProfile -Command "if([Console]::IsInputRedirected){exit 1}else{exit 0}"
+  if not errorlevel 1 pause
+)
 exit /b %EC%
 ###PSCODE###
 # =====================================================================
