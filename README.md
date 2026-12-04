@@ -5,7 +5,7 @@ Minecraft 版 ADB（Android Debug Bridge）。一个 **可复用的 NeoForge 核
 - **Minecraft** 1.21.1 / **NeoForge** 21.1.268 / **Java** 21
 - mod id：`aiscaffold`
 - 包名：`com.yumo233.aiscaffold`
-- 作者：郁子酱社区（YuMo233）
+- 作者：郁子酱（YuMo233）
 
 ## 它解决什么问题
 
