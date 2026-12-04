@@ -361,3 +361,17 @@ curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
   - CHECK: 上面 Q1–Q6 分别用默认档与 `./gradlew … -PnoPerfMods` 跑；红了先关开关复跑
   - EXPECT: 两档结果并列写进 `REPORT-channel-fixes.md`；红了的条目两个结果都写，不许只写绿的那个
   - CWD: .
+
+## 外部自绘界面接合成输入（R1，Item #57）
+
+`InjectionHooks.Handler` 这层本来只留了接口、仓库内没有注册者，所以 `client.text` / `client.tap` 打到自绘界面时会一路落到
+原版 `ScreenEvent` 层而失效。yumoai 侧新增 `client/ScaffoldInputBridge.java`（纯反射 + `Proxy`，`ModList.isLoaded("aiscaffold")`
+为假时连 `Class.forName` 都不执行）注册了 Handler，把 `text` / `click` 直送 AUI 的 `Document`。**本仓库代码零改动**。
+
+- [x] R1: 装 yumoai 后 `client.text` / `client.tap` 走 handler 桥
+  - CHECK: 装 yumoai + ApricityUI，按 <kbd>V</kbd> 开对话面板，`POST /api/input/text {"text":"你好"}`，再 `POST /api/input/tap` 点发送按钮中心
+  - EXPECT: 两次都返回 `mode:"hook"`（不是 `"screen"` / `"screen-event"` / `"world"`）；面板输入框出现文字、发出去后输入框清空并有回复；
+    全屏扫点击（含顶部接管胶囊矩形）后 `AiControl` 的 `state` 恒为 `ai`，一次都不被夺权
+  - 反向：不装 yumoai 时同一条命令返回非 `hook`，行为与以前一致
+  - 证据：`D:/app/yumoai/docs/evidence-item57/`、`D:/app/yumoai/REPORT-item57.md`
+  - CWD: .
