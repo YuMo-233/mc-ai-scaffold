@@ -80,3 +80,9 @@
 - 两份文档里的「缺口」小节就是待办清单。
 - 4.1 / 4.2 两条是通道缺陷，需要单独开单修（本次只写进文档与报告）。
 - 采样用的 worktree（`C:\Users\Administrator\orca\workspaces\小游戏mod\Debug-maps`）里的临时日志与证据截图没有入库；证据截图保留在原地，`docs/debug_shots/` 已在三个仓库里都 gitignore。
+
+## 6. 分支与推送
+
+- `D:\app\yumoai`：分支 `YuMo/debug-map`，已推送到 `origin`（`https://github.com/YuMo-233/yumoai.git`）。
+- `D:\app\mc-ai-scaffold`：分支 `YuMo/debug-map`，已推送到 `origin`（`https://github.com/YuMo-233/mc-ai-scaffold.git`）。
+- `D:\app\小游戏mod`：那个仓库没有配远程，推不了；两行状态改动提交在 worktree 的分支 `YuMo/Debug-maps` 上（与主仓共用同一个 `.git`）。
