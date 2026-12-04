@@ -42,3 +42,6 @@ repo/
 
 # 任务队列（本地私有，不进 git）
 .claude/任务.md
+
+### 调试截图（可由命令重现，不入库） ###
+docs/debug_shots/
