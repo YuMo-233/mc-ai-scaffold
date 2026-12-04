@@ -290,3 +290,74 @@ curl -s --ssl-no-revoke -X POST -H "Content-Type: application/json" --data-binar
 curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
 ./gradlew runClient -PnoPerfMods --console=plain   # 同场景重跑一遍
 ```
+
+## 三通道修复（Q1–Q7，Item #55）
+
+这三条缺陷是实测采出来的，不是推的：见 `REPORT-debugmap.md` §4.1/§4.2 与 `docs/debug_md/aiscaffold_debug.md`。
+
+1. `client.createWorld` 的 `name` 参数永远拿不到 —— `JsonUtil#readCallRequest` 把整个 body 当 args，
+   紧接着 `HttpApiServer#handleCall` 又无条件 `args.remove("name")`，于是写在 `"args":{"name":…}` 里的名字也被删掉。
+2. `/api/clientcommand` 在 HTTP 线程上执行指令，`/openconfig …` 这类会开界面的指令把渲染系统拽到错线程，客户端崩。
+3. 自绘界面（AUI 那类）收不到合成点击与合成文本 —— `InputInjector` 只调界面对象的方法，而它们的输入挂在 `ScreenEvent` 上。
+
+修复后的注入分三条路（`InputInjector` 类注释有全图）：模组自定义回调 → 直接调界面对象 → **与真人同路**（界面事件层）。
+第二条返回 `false` 时自动落第三条；原版界面照旧走第二条，不回退。
+
+**Q1–Q7 全部按 Q7 的要求在默认档（带 FerriteCore + C2ME）和 `-PnoPerfMods` 档各跑一遍，两档结果并列。**
+
+**实测结果（2026-12-04，两档并列）**
+
+| # | 默认档（Sodium + FerriteCore + C2ME） | `-PnoPerfMods` 档 |
+|---|---|---|
+| Q1 | ✅ BUILD SUCCESSFUL；jar 197,044 B / sha256 `e994aad210f2287bda0ae4ea0ab0c961f42683e9407adf1d916366799e4ddffd`；`META-INF/jarjar/` = 0；`mods.toml` `modId="aiscaffold"` / `version="1.0.0"`；jar 内 sodium/ferrite/c2me 条目 = 0 | ✅ BUILD SUCCESSFUL；同尺寸同 sha256；两档 jar `cmp` = **IDENTICAL** |
+| Q2 | ✅ `runData` BUILD SUCCESSFUL（17s） | ✅ `runData -PnoPerfMods` BUILD SUCCESSFUL（13s） |
+| Q3 | ✅ 三个世界名 `我的世界` / `平铺测试` / `裸写法测试` 全部对上；`run/saves/<名字>` 均有 `level.dat` | ✅ 同左（同名重建） |
+| Q4 | ✅ 无 `name` → `scaffold`，不报错 | ✅ 同左 |
+| Q5 | ✅ 三次 `/aiscaffoldclient aui` 均 `{"ok":true,"executed":"client"}`，客户端不崩；`/aiscaffoldclient nope` → `{"ok":false,"error":"unknown_command"}`，客户端仍活 | ✅ 同左 |
+| Q6 | ✅ 自绘替身：`client.text` → `mode:"screen-event"`、`dispatched:10`、`selfDrawn.typed:"aiscaffold"`；`client.tap` → `mode:"screen-event"`、`clicks=1`；原版 ChatScreen：`mode:"screen"`、`consumed:18` | ✅ 同左（截图 `docs/debug_shots/q6-selfdrawn.png`、`q6-vanilla-chat.png`） |
+| Q7 | ✅ 本表两列即两档并列结果 | ✅ 同左 |
+
+- [x] Q1: 构建绿 + 发布 jar 干净
+  - CHECK: `rm -rf src/generated/resources/.cache && ./gradlew clean build --console=plain`，再 `./gradlew clean build -PnoPerfMods --console=plain`
+  - EXPECT: 两档 `BUILD SUCCESSFUL`；`unzip -l build/libs/aiscaffold-1.0.0.jar | grep -c "META-INF/jarjar/"` = `0`；jar 内 `META-INF/neoforge.mods.toml` 仍是 `modId="aiscaffold"` / `version="1.0.0"`；`unzip -l … | grep -icE 'sodium|ferrite|c2me'` = `0`
+  - CWD: .
+
+- [x] Q2: 数据生成绿
+  - CHECK: `./gradlew runData --console=plain`，再 `./gradlew runData -PnoPerfMods --console=plain`
+  - EXPECT: 两档 `BUILD SUCCESSFUL`
+  - CWD: .（起 JVM 前先拿 headless 机器闸）
+
+- [x] Q3: 缺陷 1 —— 三种写法都能把世界名传进去
+  - CHECK: 客户端（端口 **25606**）分别发三种 body 到 `POST /api/call`：
+    ① `{"name":"client.createWorld","args":{"name":"我的世界"}}`
+    ② `{"function":"client.createWorld","name":"平铺测试"}`
+    ③ 裸写法 `name client.createWorld {"name":"裸写法测试"}`
+    每次回来读 `GET /api/state` 的 `world.name`，再看 `run/saves/<名字>` 目录
+  - EXPECT: 三次返回的 `world` 与 `/api/state` 的 `world.name` 逐个等于请求里的名字；`run/saves/我的世界`、`run/saves/平铺测试`、`run/saves/裸写法测试` 三个目录都在（是存档，不是空壳）
+  - CWD: .
+
+- [x] Q4: 缺陷 1 反向 —— 不给 name 仍落默认名
+  - CHECK: `POST /api/call` body `{"name":"client.createWorld","args":{"gamemode":"creative"}}`（参数里没有 `name`）
+  - EXPECT: 返回 `ok:true` 且 `world` = `scaffold`（默认名），不报错；`/api/state` 的 `world.name` 也是 `scaffold`
+  - CWD: .
+
+- [x] Q5: 缺陷 2 —— 经 `/api/clientcommand` 开界面不再崩
+  - CHECK: 在世界里连发三次 `POST /api/clientcommand {"command":"/aiscaffoldclient aui"}`；每次之间 `POST /api/input/key {"key":"KEYCODE_ESCAPE"}` 关掉；
+    再发一条不存在的 `{"command":"/aiscaffoldclient nope"}`
+  - EXPECT: 三次都 `200`、`{"ok":true,"executed":"client"}`，客户端不崩（之后 `/api/state` 仍有 `player`）；`latest.log` 里三次「客户端指令执行成功」；
+    不存在那条返回 `{"ok":false,"error":"unknown_command"}`，客户端仍活着
+  - CWD: .
+
+- [x] Q6: 缺陷 3 —— 自绘界面收到合成文本与合成点击
+  - CHECK: 打开替身界面（`/api/clientcommand {"command":"/aiscaffoldclient aui"}`，见 `SelfDrawnTestScreen`），
+    `POST /api/input/text {"text":"aiscaffold"}`，再 `POST /api/input/tap` 点替身按钮中心（坐标从 `/api/state` 的 `screen.width/height` 算），
+    读 `GET /api/screen/state` 的 `selfDrawn`；`GET /api/screen/shot` 存 `docs/debug_shots/`
+  - EXPECT: `client.text` 返回 `mode:"screen-event"` 且 `dispatched` = 字符数；`selfDrawn.typed` = `aiscaffold`；
+    `client.tap` 返回 `mode:"screen-event"` 且 `selfDrawn.clicks` ≥ 1；截图里能看到「已输入：aiscaffold」与按钮点击次数
+  - 原版对照：同一个 `client.text` / `client.tap` 打原版界面（`ChatScreen` 输入框、标题界面按钮），`mode` 仍是 `"screen"`，效果照旧
+  - CWD: .
+
+- [x] Q7: 两档各跑一遍，结果并列
+  - CHECK: 上面 Q1–Q6 分别用默认档与 `./gradlew … -PnoPerfMods` 跑；红了先关开关复跑
+  - EXPECT: 两档结果并列写进 `REPORT-channel-fixes.md`；红了的条目两个结果都写，不许只写绿的那个
+  - CWD: .

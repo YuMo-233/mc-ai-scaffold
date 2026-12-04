@@ -18,13 +18,21 @@ import java.util.Map;
 /**
  * 输入注入（spec §4）。
  * <p>
- * 只用游戏内部事件通道，不碰操作系统级键鼠（不做 Robot / SendInput / CGEvent）：
- * <ul>
- *     <li>有界面打开：直接调 {@link Screen#mouseClicked}/{@code mouseReleased}/{@code mouseDragged}/
- *     {@code keyPressed}/{@code charTyped}。</li>
- *     <li>没有界面（在世界里）：鼠标走 {@code MultiPlayerGameMode}（左键破坏/攻击，右键使用），
- *     键盘走 {@link net.minecraft.client.KeyboardHandler#keyPress(long, int, int, int, int)}。</li>
- * </ul>
+ * 只用游戏内部事件通道，不碰操作系统级键鼠（不做 Robot / SendInput / CGEvent）。
+ * 注入分三条路，按优先级试：
+ * <ol>
+ *     <li><b>自定义回调</b>：模组通过 {@link InjectionHooks#register} 注册了处理器时优先用它
+ *     （给 AUI 那类自己管输入的界面用）。</li>
+ *     <li><b>直接调界面对象</b>：{@link Screen#mouseClicked}/{@code mouseReleased}/{@code charTyped}。
+ *     原版控件都在这条路上。</li>
+ *     <li><b>与真人同路</b>（缺陷 3，{@link HumanPathInjector}）：走界面事件层
+ *     （{@code ScreenEvent.CharacterTyped} / {@code InputEvent.MouseButton}），
+ *     自绘界面只有这一条路能收到。</li>
+ * </ol>
+ * 第 2 条路返回 {@code false}（界面不认）时自动落到第 3 条；原版界面照旧走第 2 条，不受影响。
+ * 没有界面（在世界里）时鼠标走 {@code MultiPlayerGameMode}、键盘走
+ * {@link net.minecraft.client.KeyboardHandler#keyPress(long, int, int, int, int)}。
+ * <p>
  * 所有方法都在**流线程**上跑，需要碰客户端状态时通过 {@link ClientThread#callOnClient} 跳线程，
  * 因此等待 tick 不会卡住渲染。
  */
@@ -53,34 +61,54 @@ public final class InputInjector {
     private static Map<String, Object> tapInternal(int x, int y, int button) throws Exception {
         Minecraft minecraft = Minecraft.getInstance();
         Screen screen = ClientThread.callOnClient(() -> Minecraft.getInstance().screen);
-        if (screen != null) {
-            ClientThread.callOnClient(() -> {
-                Screen current = Minecraft.getInstance().screen;
-                if (current != null) {
-                    current.mouseClicked(x, y, button);
-                }
-                return null;
-            });
-            ClientThread.waitTicks(PRESS_HOLD_TICKS);
-            ClientThread.callOnClient(() -> {
-                Screen current = Minecraft.getInstance().screen;
-                if (current != null) {
-                    current.mouseReleased(x, y, button);
-                }
-                return null;
-            });
-        } else {
+        String mode;
+        Boolean eventPress = null;
+        Boolean eventRelease = null;
+        if (Boolean.TRUE.equals(ClientThread.callOnClient(() -> InjectionHooks.handleClick(x, y, button)))) {
+            // 模组注册过自定义点击回调，它吃掉了：不再走两条内置路径
+            mode = "hook";
+        } else if (screen == null) {
             ClientThread.callOnClient(() -> {
                 worldClick(minecraft, button);
                 return null;
             });
             ClientThread.waitTicks(PRESS_HOLD_TICKS);
+            mode = "world";
+        } else {
+            // 第一条路：直接调界面对象（原版控件都在这条路上）
+            boolean direct = Boolean.TRUE.equals(ClientThread.callOnClient(() -> {
+                Screen current = Minecraft.getInstance().screen;
+                return current != null && current.mouseClicked(x, y, button);
+            }));
+            ClientThread.waitTicks(PRESS_HOLD_TICKS);
+            if (direct) {
+                ClientThread.callOnClient(() -> {
+                    Screen current = Minecraft.getInstance().screen;
+                    if (current != null) {
+                        current.mouseReleased(x, y, button);
+                    }
+                    return null;
+                });
+                mode = "screen";
+            } else {
+                // 第二条路（缺陷 3）：直接调对象没反应 → 与真人同路，走界面事件层
+                eventPress = ClientThread.callOnClient(() -> HumanPathInjector.press(x, y, button));
+                ClientThread.waitTicks(PRESS_HOLD_TICKS);
+                eventRelease = ClientThread.callOnClient(() -> HumanPathInjector.release(x, y, button));
+                mode = "screen-event";
+                ScaffoldServer.LOGGER.debug("[AI Scaffold] 合成点击 ({}, {}) 直接调界面无效，改走界面事件层（吃到：按下={} 抬起={}）",
+                        x, y, eventPress, eventRelease);
+            }
         }
         Map<String, Object> out = ok();
         out.put("x", x);
         out.put("y", y);
         out.put("button", button);
-        out.put("mode", screen == null ? "world" : "screen");
+        out.put("mode", mode);
+        if (eventPress != null) {
+            out.put("eventPress", eventPress);
+            out.put("eventRelease", eventRelease);
+        }
         return out;
     }
 
@@ -243,8 +271,18 @@ public final class InputInjector {
 
     private static Map<String, Object> textInternal(String text) throws Exception {
         String value = text == null ? "" : text;
-        Minecraft minecraft = Minecraft.getInstance();
         boolean openedChat = false;
+        // 自定义回调优先：它自己知道该往哪个输入框里塞字，不需要界面，也不需要聊天栏
+        if (Boolean.TRUE.equals(ClientThread.callOnClient(() -> InjectionHooks.handleText(value)))) {
+            Map<String, Object> out = ok();
+            out.put("text", value);
+            out.put("length", value.length());
+            out.put("openedChat", false);
+            out.put("mode", "hook");
+            out.put("consumed", value.length());
+            out.put("dispatched", 0);
+            return out;
+        }
         Screen screen = ClientThread.callOnClient(() -> Minecraft.getInstance().screen);
         if (screen == null) {
             key("T");
@@ -259,20 +297,40 @@ public final class InputInjector {
             }
             openedChat = true;
         }
-        ClientThread.callOnClient(() -> {
+        // 第一条路：直接调界面对象的 charTyped（原版输入框、聊天栏都在这条路上）
+        int consumed = ClientThread.callOnClient(() -> {
             Screen current = Minecraft.getInstance().screen;
             if (current == null) {
-                return null;
+                return 0;
             }
+            int count = 0;
             for (char character : value.toCharArray()) {
-                current.charTyped(character, 0);
+                if (current.charTyped(character, 0)) {
+                    count++;
+                }
             }
-            return null;
+            return count;
         });
+        String mode;
+        int dispatched = 0;
+        if (consumed == 0 && !value.isEmpty()) {
+            // 第二条路（缺陷 3）：一个字符都没吃 → 与真人同路，走界面事件层。
+            // 事件层的 .Post 没有「有没有被吃掉」的返回值，所以这里只能报「派发了几次」，
+            // 真正进没进输入框要看界面自己的读数（自绘界面替身走 /api/state 的 selfDrawn.typed）。
+            dispatched = ClientThread.callOnClient(() -> HumanPathInjector.typeText(value));
+            mode = "screen-event";
+            ScaffoldServer.LOGGER.debug("[AI Scaffold] 合成文本「{}」直接调界面无效，改走界面事件层（派发 {} 字）",
+                    value, dispatched);
+        } else {
+            mode = "screen";
+        }
         Map<String, Object> out = ok();
         out.put("text", value);
         out.put("length", value.length());
         out.put("openedChat", openedChat);
+        out.put("mode", mode);
+        out.put("consumed", consumed);
+        out.put("dispatched", dispatched);
         return out;
     }
 
