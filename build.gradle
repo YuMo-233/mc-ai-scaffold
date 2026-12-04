@@ -54,6 +54,15 @@ repositories {
         name = 'Aliyun Public'
         url = 'https://maven.aliyun.com/repository/public'
     }
+    // Modrinth Maven：只给性能模组（Sodium / FerriteCore / C2ME）用。
+    // 这些模组只进开发运行时，不参与编译、不参与 jarJar、不会进发布 jar。
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+        content {
+            includeGroup 'maven.modrinth'
+        }
+    }
     mavenCentral()
 }
 
@@ -142,7 +151,57 @@ configurations {
     runtimeClasspath.extendsFrom localRuntime
 }
 
+// ---------------------------------------------------------------------------
+// 性能模组档：Sodium / FerriteCore / C2ME。
+//
+// 只走「开发运行时」这条路，两种配置各管一批：
+//   clientAdditionalRuntimeClasspath -> Sodium（见下方为什么只有它走这条）
+//   localRuntime                     -> FerriteCore + C2ME（会进所有 run 的 -cp）
+// - 不写 implementation（不参与编译，我们的代码碰不到它们）
+// - 不写 jarJar（不会嵌进发布 jar）
+// - 发布 jar 与开关无关，字节级一致
+//
+// 默认就加载（真实玩家环境一定带优化模组）；-PnoPerfMods 一键回到纯净环境，
+// 只用于门禁红了时归因「是我们的 bug，还是优化模组的锅」。
+//
+// 端约定：
+//   client          -> Sodium + FerriteCore + C2ME（C2ME 客户端可选，装上一起测）
+//   server          -> FerriteCore + C2ME（Sodium 仅客户端，绝不能进专用服务器）
+//   gameTestServer  -> FerriteCore + C2ME
+//   data            -> FerriteCore + C2ME
+// ---------------------------------------------------------------------------
+def perfModsEnabled = !project.hasProperty('noPerfMods')
+
 dependencies {
+    // ---------------------------------------------------------------------------
+    // 性能模组档：只塞进开发运行时，两条配置分工。
+    //
+    // 这条路的性质：
+    //   - 不是 implementation：不进编译类路径，我们的代码碰不到它们
+    //   - 不是 jarJar：不嵌进发布 jar，玩家拿到的是纯净 jar
+    //   - 只影响 run 任务，build 出来的 jar 一字不差
+    //
+    // 为什么三条模组分成两种配置（实测出来的，不是随手写的）：
+    // MDG 的 <runName>AdditionalRuntimeClasspath 最终只写进 -DlegacyClassPath.file，
+    // 那批 jar 不在 JVM 的 -cp 上，FML 的 UserdevLocator 扫不到它们
+    // （DevEnvUtils.findFileSystemRootsOfFileOnClasspath 只看上下文类加载器）。
+    // 唯一例外是自带 IModFileCandidateLocator 的模组——Sodium 正是如此
+    // （net.caffeinemc.mods.sodium.service.SodiumServiceModLocator，ServiceLoader 注册），
+    // 它能在 legacy classpath 里自己把自己捞出来。
+    // FerriteCore / C2ME 没有自带 locator，必须走 localRuntime：
+    // localRuntime -> sourceSet.runtimeClasspath（上面 configurations 块里
+    // runtimeClasspath.extendsFrom localRuntime）
+    // -> JavaExec 的真实 -cp -> UserdevLocator 可见。
+    //
+    // Sodium 是 client-only（mods.toml 里 side = "CLIENT"），所以只有 client run 带它；
+    // server / gameTestServer / data 只带 FerriteCore + C2ME。
+    // ---------------------------------------------------------------------------
+    if (perfModsEnabled) {
+        clientAdditionalRuntimeClasspath "maven.modrinth:sodium:${perf_sodium_version}"
+        localRuntime "maven.modrinth:ferrite-core:${perf_ferritecore_version}"
+        localRuntime "maven.modrinth:c2me-neoforge:${perf_c2me_version}"
+    }
+
     // Example optional mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
     // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"
