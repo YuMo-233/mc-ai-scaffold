@@ -11,6 +11,9 @@ loaderVersion="${loader_version_range}" #mandatory
 # The license for this mod. Review your options at https://choosealicense.com/. All Rights Reserved is the default copyright stance, and is thus the default here.
 license="${mod_license}"
 
+# A URL to a page where users can report issues with this mod
+issueTrackerURL="https://github.com/YuMo-233/mc-ai-scaffold/issues"
+
 # A list of mods - how many allowed here is determined by the individual mod loader
 [[mods]] #mandatory
 
@@ -24,7 +27,10 @@ version="${mod_version}" #mandatory
 displayName="${mod_name}" #mandatory
 
 # The authors of the mod, displayed in the mod UI (optional)
-authors="郁子酱社区 (YuMo233)"
+authors="郁子酱 (YuMo233)"
+
+# A URL to a page where users can find out more about this mod (optional)
+displayURL="https://github.com/YuMo-233/mc-ai-scaffold"
 
 # The description text for the mod (multi line!) (#mandatory)
 description='''
