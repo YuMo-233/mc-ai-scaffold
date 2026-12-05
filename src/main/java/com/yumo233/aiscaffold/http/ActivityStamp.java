@@ -128,6 +128,9 @@ public final class ActivityStamp {
             // 先记时刻再写：写失败（只读盘）时也不会变成「每个请求都重试」。
             lastWrittenMs = now;
         }
+        // 写盘故意留在锁外：磁盘 I/O 不该占住锁，5 秒最多一次而已。
+        // 极窄的窗口里（第一次写还没落盘、文件尚未出现）两个线程可能各写一次，
+        // 内容都是合法 epoch 毫秒且走原子改名，谁覆盖谁都无所谓。
         writeQuietly(now);
     }
 
