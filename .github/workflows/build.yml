@@ -32,8 +32,9 @@ jobs:
         run: sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
 
       # 本仓库当前没有 src/test 测试源码，test 任务会以 NO-SOURCE 快速通过；保留该步骤作为后续单测入口。
+      # --no-build-cache：确保以后有单测时每次都真正执行，而不是复用 build cache 里的旧结果。
       - name: Unit tests
-        run: ./gradlew test --console=plain
+        run: ./gradlew test --no-build-cache --console=plain
 
       # data() 运行配置：执行数据生成并输出到 src/generated/resources。
       - name: Datagen
