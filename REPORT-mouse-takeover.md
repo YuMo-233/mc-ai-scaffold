@@ -1,6 +1,6 @@
 # 报告：AI 接管时的鼠标修复（mouse-takeover）
 
-分支 `YuMo/mouse-takeover-fix`，基线 `4aca8b2`（`main` 上 PR #1 合并后的 HEAD）。
+分支 `YuMo/mouse-takeover-fix`（PR #2），基线 `4aca8b2`（`main` 上 PR #1 合并后的 HEAD）。
 验证实例：端口 25622，窗口槽 `visual-1`（`mcgate acquire --holder mouse-fix --kind visual --hold 40`）。
 
 一句话：AI 接管时的两个鼠标毛病都是从原版内部用 mixin 修的，没改任何原版语义（抓指针/放指针、
@@ -298,6 +298,8 @@ curl -s -X POST -H "Content-Type: application/json" -d '{"x":300,"y":300}' \
 | G-M7 人态正常 | 绿 | 见下 |
 | G-M8 原门禁 | 绿 | G1/G2/G3/G4/G5 + G6/G7/G8 + G12/G13/G14/G15/G16 逐条实测 |
 | G-M9 文档 | 绿 | `GATES.md` 新增本段；`README.md` 新增「鼠标与光标（AI 接管）」一节 |
+
+CI：PR #2 的两条 `Build` 工作流都绿（run 47577142765 推送 / 47577089530 PR，各 52–68 秒），`./gradlew build` 含单测。
 
 ### G-M4（真机，端口 25622）
 
