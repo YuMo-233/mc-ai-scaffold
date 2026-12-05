@@ -385,12 +385,12 @@ curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
 - [x] G-ACT-1: 编译打包通过（走 CI，本地不跑）
   - CHECK: push `YuMo-233/activity-stamp` 后看 Actions 的 `./gradlew build`
   - EXPECT: 工作流绿，日志里 `BUILD SUCCESSFUL`
-  - 证据：run 47543261676（PR）/ 47543269048（push）
+  - 证据：run 47543852556（PR）/ 47543844957（push），commit aa91782
   - CWD: .
 
 - [x] G-ACT-2: 活动戳单测覆盖五件事
   - CHECK: `./gradlew test --tests 'com.yumo233.aiscaffold.http.ActivityStampTest' --console=plain`（CI 上跑）
-  - 证据：run 47543261676 的 Unit tests 步骤，8 行 `PASSED`
+  - 证据：run 47543852556 的 Unit tests 步骤，8 行 `PASSED`
   - EXPECT: 8 个用例全过，分别覆盖：首次调用写出文件且内容是可 parse 的 epoch 毫秒、5 秒内第二次调用不重写（注入假时钟）、窗口过后再写、读回时间与写入一致、文件不存在读出 `0`、内容坏掉读出 `0`、目录不可写时 `touch()` 不抛、文件被删后立刻补写
   - CWD: .
 
@@ -411,7 +411,7 @@ curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
 
 - [x] G-ACT-6: 不多带依赖、jar 不膨胀
   - CHECK: `./gradlew build` 后比对 `build/libs/aiscaffold-1.0.0.jar` 体积与 jarJar 条目
-  - 证据：run 47543261676 的「报告 jar 体积」步骤：jar_bytes=200935、nested_jars=0、class_count=72；
-    main（4cec687）同位置 197136 B / 71 class → 增幅 3799 B < 5 KB
+  - 证据：run 47543852556 的「报告 jar 体积」步骤：jar_bytes=200934、nested_jars=0、class_count=72；
+    main（4cec687）同位置 197136 B / 71 class → 增幅 3798 B < 5 KB
   - EXPECT: jarJar 仍为 0 条（JUnit 只挂 `testImplementation` / `testRuntimeOnly`）；jar 体积比 `main` 上的同版本增幅 < 5KB
   - CWD: .

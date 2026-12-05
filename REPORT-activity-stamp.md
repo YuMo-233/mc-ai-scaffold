@@ -92,11 +92,11 @@ public static final long ACTIVITY_WRITE_INTERVAL_MS = 5000L;
 ## 6. jar 与依赖（G-ACT-6）
 
 JUnit 只挂 `testImplementation` / `testRuntimeOnly`，编译期与运行期都不进主 classpath；主代码只多了 `ActivityStamp.java`
-一个类（无第三方 import）。CI 实测（run 47543261676，Build jar 之后打的数）：
+一个类（无第三方 import）。CI 实测（最终 commit `aa91782`，run 47543852556 的「报告 jar 体积」步骤）：
 
 | 指标 | `main`（4cec687） | 本分支 | 差 |
 |---|---|---|---|
-| `build/libs/aiscaffold-1.0.0.jar` 字节 | 197 136 | 200 935 | **+3 799（< 5 KB）** |
+| `build/libs/aiscaffold-1.0.0.jar` 字节 | 197 136 | 200 934 | **+3 798（< 5 KB）** |
 | 嵌套 `.jar` 条目（jarJar） | 0 | **0** | 0 |
 | `.class` 条目 | 71 | 72 | +1（`ActivityStamp.class`，6 476 B） |
 
@@ -110,8 +110,8 @@ CI 走 `.github/workflows/build.yml`（push + PR 触发，`ubuntu-latest`，JDK 
 `./gradlew test --no-build-cache` → `./gradlew runData` → `./gradlew build` → 报告 jar 体积 → 上传 jar artifact。
 **这是本仓库第一次真的跑单测** —— 之前工作流注释写的是「当前没有 src/test，test 以 NO-SOURCE 通过」，现已改掉。
 
-- CI 运行（全绿）：<https://github.com/YuMo-233/mc-ai-scaffold/actions/runs/47543261676>（PR 触发）
-  / <https://github.com/YuMo-233/mc-ai-scaffold/actions/runs/47543269048>（push 触发）
+- CI 运行（全绿，最终 commit `aa91782`）：<https://github.com/YuMo-233/mc-ai-scaffold/actions/runs/47543852556>（PR 触发）
+  / <https://github.com/YuMo-233/mc-ai-scaffold/actions/runs/47543844957>（push 触发）
 - 8 个用例在 CI 日志里逐个 `PASSED`；`BUILD SUCCESSFUL`（test / runData / build 三步都是）。
 
 踩到的两个坑（都在本分支修掉了）：
