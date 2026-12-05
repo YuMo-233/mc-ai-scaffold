@@ -415,3 +415,64 @@ curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
     main（4cec687）同位置 197136 B / 71 class → 增幅 3798 B < 5 KB
   - EXPECT: jarJar 仍为 0 条（JUnit 只挂 `testImplementation` / `testRuntimeOnly`）；jar 体积比 `main` 上的同版本增幅 < 5KB
   - CWD: .
+
+## 鼠标接管（G-M1 ~ G-M9，Item mouse-takeover）
+
+AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态背包里悬停 tooltip / 槽位高亮被吞掉。
+配套新增 `GET /api/input/cursor`、`POST /api/input/move`。实现：`client/MouseFocusRules.java`（纯策略）、
+`mixin/MouseHandlerMixin.java`、`mixin/AbstractContainerScreenMixin.java`、`mixin/GuiGraphicsTooltipMixin.java`、
+`client/MouseCursorTarget.java`、`client/CursorControl.java`。分支 `YuMo/mouse-takeover-fix`。
+真机验证走端口 25622 的实例（`mcgate acquire --kind visual --hold 40`）。证据里的 `run/*.log` 与
+`docs/debug_shots/mouse-fix/*.png` 都在 .gitignore 里（体积大、可重现），只留在验证机上，按各条的 CHECK 可原样重跑。
+
+- [x] G-M1: 编译打包通过
+  - CHECK: `./gradlew build --console=plain`
+  - EXPECT: 输出包含 `BUILD SUCCESSFUL`
+  - CWD: .
+
+- [x] G-M2: mixin 配置随 jar 发布
+  - CHECK: `unzip -p build/libs/aiscaffold-1.0.0.jar META-INF/neoforge.mods.toml` 与 `unzip -l build/libs/aiscaffold-1.0.0.jar | grep -c "aiscaffold.mixins.json"`
+  - EXPECT: toml 含 `[[mixins]]` 与 `config="aiscaffold.mixins.json"`；grep 计数 `>= 1`
+  - 证据：`aiscaffold.mixins.json`（267 B）与 `com/yumo233/aiscaffold/mixin/{MouseHandlerMixin,AbstractContainerScreenMixin,GuiGraphicsTooltipMixin}.class` 都在 jar 里；启动日志出现 3 条 `Mixing ... from aiscaffold.mixins.json`
+  - CWD: .
+
+- [x] G-M3: 光标保留策略 + AI 态判定纯逻辑单测
+  - CHECK: `./gradlew test --tests 'com.yumo233.aiscaffold.client.MouseFocusRulesTest' --console=plain`
+  - EXPECT: `BUILD SUCCESSFUL`，9 个用例全 PASSED：`shouldHideHover` 四种组合、`preserved` 的窗口内 / 无已存值 / 越界 / NaN / Infinity / 零尺寸窗口、`clampToWindow` 正常 / 负数 / 边界 width-1 / 窗口 0
+  - 证据：`build/test-results/test/TEST-com.yumo233.aiscaffold.client.MouseFocusRulesTest.xml` 的 `tests="9" skipped="0" failures="0" errors="0"`
+  - CWD: .
+
+- [x] G-M4: AI 态光标位置保留，开关背包都不跳中央（真机 25622）
+  - CHECK: 进世界 → `GET /api/input/cursor` → `POST /api/input/move {"x":300,"y":300}` → `POST /api/input/key {"key":"E"}` 开背包 → `POST /api/input/key {"key":"ESC"}` 关背包 → `GET /api/input/cursor`
+  - EXPECT: 最后返回 `{"ok":true,"x":300,"y":300,"grabbed":false,"ai":true,"state":"ai"}`（**不是**屏幕中央 427/240）；日志出现 `grabMouse 跑完，光标留在 (300.0, 300.0)` 与 `releaseMouse 跑完，光标留在 (300.0, 300.0)`
+  - 证据：`run/log-mouse-fix6.txt` 第 5–6、11–12 行（`run/` 与 `docs/debug_shots/` 都在 .gitignore 里，证据留在验证机本地，按上面 CHECK 可原样重跑）
+  - CWD: .
+
+- [x] G-M5: AI 态悬停 tooltip 与槽位高亮被吞，HUMAN 态照常（真机 25622）
+  - CHECK: AI 态开创造背包，光标停在槽位 `slot.0`（Oak Log）中心 fb(268,158) 与空白点 fb(120,240) 各截图 → 切 HUMAN 态同两个位置再截图 → 逐像素比对
+  - EXPECT: AI 态「槽位 vs 空白」像素差 `>60` 计数 = **0**（tooltip 与高亮都没了）；HUMAN 态同比较 `>60` 计数 **≈2870**、maxdiff 245、bbox 恰为提示框+高亮所在区域 `(252,126)-(377,170)`；两种态在空白位置完全一致。创造页签名走 `gm5e-*`：AI 0 px vs HUMAN 3052 px（bbox 274,42-435,71）
+  - 证据：`docs/debug_shots/mouse-fix/gm5f-ai-slot.png`、`gm5f-ai-empty.png`、`gm5f-human-slot.png`、`gm5f-human-empty.png`、`gm5e-*.png`
+  - CWD: .
+
+- [x] G-M6: 接管按钮仍可由真鼠标点击夺回控制（真机 25622）
+  - CHECK: AI 态 + 界面开着，`GET /api/control` 应显示 `"hover":true,"label":"AI 操作中 · 点击接管"`；`realinput2.ps1 activate` 后 `click 285 21 0`
+  - EXPECT: `GET /api/control` 返回 `"state":"human","hover":false,"label":"未接管"`；`GET /api/input/cursor` 的 `ai` 变 `false`；日志出现 `控制权切换：AI -> HUMAN（人类点击接管按钮）`
+  - 证据：`run/log-mouse-fix6.txt` 第 13–15 行；点击时 `grabbed=false` 且光标保留在按钮上（427,32），不是中央
+  - CWD: .
+
+- [x] G-M7: HUMAN 态视角 / 背包 tooltip / 关背包重抓指针都正常（真机 25622）
+  - CHECK: HUMAN 态真键鼠连发 `hover` 看视角；`realinput2.ps1 key 69 18` 关背包
+  - EXPECT: `/api/state` 的 yaw 随鼠标移动变化（实测 0.0 → 26.55）；关背包后 `screen=None` 且 `mouseGrabbed=True`（不卡背包）；`/api/input/cursor` 的 `grabbed=true`；HUMAN 态开背包 tooltip 正常（同 G-M5 的人态对照）
+  - 证据：`run/options.txt` 里 `rawMouseInput:false`（本机备份 `options.txt.bak-rawinput`，GLFW 原始输入会吞掉合成鼠标事件）
+  - CWD: .
+
+- [x] G-M8: 原有门禁不回退
+  - CHECK: 依次跑 G1–G5（机器判）；服务器侧 G6–G8；客户端侧 G12–G16
+  - EXPECT: 全绿。G1 `BUILD SUCCESSFUL`；G2 `build/libs/aiscaffold-1.0.0.jar` 在；G3 `runData` 成功；G4 toml 含 `modId="aiscaffold"`；G5 jarjar 计数 `0`；G6 `/api/health` 有 `"ok":true`；G7 `/api/functions` 含 `mc.getBlock`/`mc.setBlock`；G8 `mc.setBlock` 返回 `"ok":true`；G12 `/api/screen/shot` 200 且 PNG 854×480；G13 标题界面有 Button、背包界面有 54 个 Slot；G14 `client.tap` 单人游戏按钮后进 `SelectWorldScreen`；G15 `KEYCODE_E` 开/关背包；G16 `client.text` + 回车后聊天出现消息
+  - 备注：jar 比 `main` 多约 12 KB（三个 mixin 类 + 光标控制类 + 单测类），不是第三方依赖 —— sponge-mixin 只挂 `compileOnly`，`unzip -l | grep -c META-INF/jarjar/` 仍为 0
+  - CWD: .
+
+- [x] G-M9: 新接口写进门禁与 README
+  - CHECK: 看 `GATES.md` 本段与 `README.md` 的「鼠标接管与光标」一节
+  - EXPECT: 两个文件都写了 `GET /api/input/cursor`（返回 `ok/x/y/grabbed/ai/state`）与 `POST /api/input/move`（参数 `x`、`y`，只移光标不点击），并说明 HUMAN 态也可用（不做 `requireAi` 闸门，方便人态对照与接管按钮点击）
+  - CWD: .

@@ -33,6 +33,32 @@ ScaffoldApi.register(
 
 注册后，AI 通过 `POST /api/call {"name":"worldbox.spawnCitizen","args":{"x":10,"y":64,"z":20}}` 就能调用。
 
+## 鼠标与光标（AI 接管）
+
+AI 接管时鼠标有两处很烦的问题，这个模组用 mixin 从原版内部修掉了：
+
+- **光标跳屏幕中央**：原版 `MouseHandler` 在抓/放指针时会把坐标写成窗口正中。接管时每帧都在抓了又放，
+  于是光标一直在中央闪。现在抓放时会把坐标原样留住（连系统光标一起摆回去），人类自己开关背包也不跳。
+- **AI 态背包里悬停提示赖着不走**：AI 把光标停在物品上，tooltip 和槽位高亮会一直亮着、挡住 AI 看界面。
+  AI 态下这两样都不画，HUMAN 态（以及 AI 自己发起的注入操作期间）照旧。
+
+配套两个调试接口，用来摆光标 / 读光标（**不做** AI 态限制 —— 人态也要能用，方便对照）：
+
+```bash
+# 读当前光标（GUI 坐标，已取整）、是否被窗口抓住、当前控制态
+curl -s http://127.0.0.1:25599/api/input/cursor
+# -> {"ok":true,"x":300,"y":300,"grabbed":false,"ai":true,"state":"ai"}
+
+# 把光标移到 (300,300)，只移动、不点击；越界会被夹回窗口内
+curl -s -X POST -H "Content-Type: application/json" \
+     -d '{"x":300,"y":300}' http://127.0.0.1:25599/api/input/move
+# -> {"ok":true,"x":300,"y":300,"grabbed":false,"ai":true,"state":"ai",
+#     "requestedX":300,"requestedY":300,"clamped":false}
+```
+
+对应的函数名是 `client.cursor`（无参）与 `client.move`（参数 `x`、`y`），也能走 `/api/call` 调。
+注意 `POST /api/input/move` 只管光标位置，要真的点一下请用 `/api/input/tap`。
+
 ## 许可证
 
 本项目采用 **Apache License 2.0**，作者：郁子酱 (YuMo233)。完整条款见仓库根目录的 [`LICENSE`](LICENSE)。

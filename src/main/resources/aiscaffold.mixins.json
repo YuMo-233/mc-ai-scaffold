@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.yumo233.aiscaffold.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [],
+  "client": [
+    "MouseHandlerMixin",
+    "AbstractContainerScreenMixin",
+    "GuiGraphicsTooltipMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
