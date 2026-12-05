@@ -52,5 +52,15 @@ jobs:
           JAR=build/libs/aiscaffold-1.0.0.jar
           ls -l "$JAR"
           echo "jar_bytes=$(stat -c%s "$JAR")"
-          echo "nested_jars=$(unzip -l "$JAR" | grep -c '\.jar$' || true)"
-          echo "class_count=$(unzip -l "$JAR" | grep -c '\.class$' || true)"
+          # 用 -Z1（只列条目名）：unzip -l 的表头里也有 ".jar" 字样，会把计数带偏。
+          echo "nested_jars=$(unzip -Z1 "$JAR" | grep -c '\.jar$' || true)"
+          echo "class_count=$(unzip -Z1 "$JAR" | grep -c '\.class$' || true)"
+          unzip -l "$JAR" | grep -E 'ActivityStamp|HttpApiServer' || true
+
+      # 把 jar 传出来：本地不跑 build（单测/构建一律走 CI），体积与内容只能从这里取。
+      - name: 上传 jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: aiscaffold-jar
+          path: build/libs/aiscaffold-1.0.0.jar
+          if-no-files-found: error
