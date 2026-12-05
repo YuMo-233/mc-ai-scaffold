@@ -31,8 +31,8 @@ jobs:
       - name: 去掉本机专用的 org.gradle.java.home
         run: sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
 
-      # 本仓库当前没有 src/test 测试源码，test 任务会以 NO-SOURCE 快速通过；保留该步骤作为后续单测入口。
-      # --no-build-cache：确保以后有单测时每次都真正执行，而不是复用 build cache 里的旧结果。
+      # 单测（含 G-ACT-2 的 ActivityStampTest）在这里真跑。
+      # --no-build-cache：确保每次都真正执行，而不是复用 build cache 里的旧结果。
       - name: Unit tests
         run: ./gradlew test --no-build-cache --console=plain
 
@@ -43,3 +43,14 @@ jobs:
       # 保留原有构建：编译、检查并产出 jar。
       - name: Build jar
         run: ./gradlew build --console=plain
+
+      # G-ACT-6 的证据：jar 体积与嵌套依赖数。jarJar 必须仍是 0 条，
+      # 体积增幅靠和 main 上的读数对比（同一工作流、同一 runner 才有可比性）。
+      - name: 报告 jar 体积
+        run: |
+          set -e
+          JAR=build/libs/aiscaffold-1.0.0.jar
+          ls -l "$JAR"
+          echo "jar_bytes=$(stat -c%s "$JAR")"
+          echo "nested_jars=$(unzip -l "$JAR" | grep -c '\.jar$' || true)"
+          echo "class_count=$(unzip -l "$JAR" | grep -c '\.class$' || true)"
