@@ -375,3 +375,43 @@ curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
   - 反向：不装 yumoai 时同一条命令返回非 `hook`，行为与以前一致
   - 证据：`D:/app/yumoai/docs/evidence-item57/`、`D:/app/yumoai/REPORT-item57.md`
   - CWD: .
+
+## HTTP 活动时间戳（G-ACT-1 ~ G-ACT-6，Item #85）
+
+全机只有一个视觉槽（`visual-1`），抢到槽的人可能卡住/掉线/去干别的，窗口空放别人就得等他的 hold 到期。
+「到底有没有人在用」的唯一可靠信号是 aiscaffold 的 HTTP 接口最近有没有被调用 —— `mcadb`、`vapi.sh`、工人脚本都打这个接口。
+本单只负责「记录最近一次请求时间」写进 `<gameDir>/aiscaffold-activity.txt`；回收槽的逻辑在 mcgate 侧。
+
+- [x] G-ACT-1: 编译打包通过（走 CI，本地不跑）
+  - CHECK: push `YuMo-233/activity-stamp` 后看 Actions 的 `./gradlew build`
+  - EXPECT: 工作流绿，日志里 `BUILD SUCCESSFUL`
+  - 证据：run 47543852556（PR）/ 47543844957（push），commit aa91782
+  - CWD: .
+
+- [x] G-ACT-2: 活动戳单测覆盖五件事
+  - CHECK: `./gradlew test --tests 'com.yumo233.aiscaffold.http.ActivityStampTest' --console=plain`（CI 上跑）
+  - 证据：run 47543852556 的 Unit tests 步骤，8 行 `PASSED`
+  - EXPECT: 8 个用例全过，分别覆盖：首次调用写出文件且内容是可 parse 的 epoch 毫秒、5 秒内第二次调用不重写（注入假时钟）、窗口过后再写、读回时间与写入一致、文件不存在读出 `0`、内容坏掉读出 `0`、目录不可写时 `touch()` 不抛、文件被删后立刻补写
+  - CWD: .
+
+- [x] G-ACT-3: `/api/health` 多出两个键且类型正确
+  - CHECK: `curl -s http://127.0.0.1:25566/api/health`（端口按 `config/aiscaffold-common.toml` 的 `httpPort`）
+  - EXPECT: JSON 里有 `"lastRequestMs": <数字>`（读不到时为 `0`）与 `"activityFile": "<绝对路径>"`；其余字段（`ok/mod/version/port/side/world/client/instance/functions`）名字与结构一字不变。CI 侧由 `ActivityStampTest.healthFieldsHaveExpectedKeysAndTypes` 盯键名与类型（`Long` / `String` 绝对路径）
+  - CWD: .
+
+- [ ] G-ACT-4: 文件落在游戏目录，不是 `config/`（**本单未跑：需真机启动实例，本机只有一个视觉槽，由协调者分配**）
+  - CHECK: 启动实例后 `ls run/aiscaffold-activity.txt`、`ls run/config/aiscaffold-activity.txt`；再看 `/api/health` 的 `activityFile`
+  - EXPECT: 前者存在、后者不存在；`activityFile` 是 `<gameDir>/aiscaffold-activity.txt` 的绝对路径（目录来自 `FMLPaths.GAMEDIR`，客户端服务端都对）
+  - CWD: .
+
+- [x] G-ACT-5: 请求延迟不退化
+  - CHECK: 读 `HttpApiServer.handle()` 开头与 `ActivityStamp.touch()`
+  - EXPECT: 写文件在请求路径上但只做普通写（不 fsync、不 `FileChannel.force`），节流窗口 `ACTIVITY_WRITE_INTERVAL_MS = 5000` 内有注释说明「避免脚本轮询把磁盘写穿」；`touch()` 外层再兜一层 `catch (Throwable)`，任何异常都不影响响应，也不会重启服务
+  - CWD: .
+
+- [x] G-ACT-6: 不多带依赖、jar 不膨胀
+  - CHECK: `./gradlew build` 后比对 `build/libs/aiscaffold-1.0.0.jar` 体积与 jarJar 条目
+  - 证据：run 47543852556 的「报告 jar 体积」步骤：jar_bytes=200934、nested_jars=0、class_count=72；
+    main（4cec687）同位置 197136 B / 71 class → 增幅 3798 B < 5 KB
+  - EXPECT: jarJar 仍为 0 条（JUnit 只挂 `testImplementation` / `testRuntimeOnly`）；jar 体积比 `main` 上的同版本增幅 < 5KB
+  - CWD: .

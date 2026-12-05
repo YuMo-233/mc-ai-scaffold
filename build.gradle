@@ -223,6 +223,25 @@ dependencies {
     // For more info:
     // http://www.gradle.org/docs/current/userguide/artifact_dependencies_tutorial.html
     // http://www.gradle.org/docs/current/userguide/dependency_management.html
+
+    // 单测（G-ACT-2）：只挂在 test 配置上，不参与主代码编译、不进发布 jar。
+    // 版本交给 BOM 对齐；Gradle 9 要求显式声明 platform launcher。
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // 单测跑在纯 JVM 里，NeoForge 那套日志实现不进 test 运行时，
+    // 主代码里的 LoggerFactory 会 NoClassDefFoundError，所以这里补一个最小集合：
+    // slf4j-api 编译/运行都要，slf4j-simple 只是让 warn 真能打出来（测试里无副作用）。
+    testImplementation 'org.slf4j:slf4j-api:2.0.16'
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.16'
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'failed', 'skipped'
+        exceptionFormat = 'full'
+    }
 }
 
 // This block of code expands all declared replace properties in the specified resource targets.
