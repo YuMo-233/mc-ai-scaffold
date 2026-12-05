@@ -91,15 +91,37 @@ public static final long ACTIVITY_WRITE_INTERVAL_MS = 5000L;
 
 ## 6. jar 与依赖（G-ACT-6）
 
-JUnit 只挂 `testImplementation` / `testRuntimeOnly`，编译期与运行期都不进主 classpath，jarJar 仍为 0 条。
-主代码只多了 `ActivityStamp.java` 一个类（约 200 行、无第三方 import），jar 体积增幅远小于 5KB（实测见下）。
+JUnit 只挂 `testImplementation` / `testRuntimeOnly`，编译期与运行期都不进主 classpath；主代码只多了 `ActivityStamp.java`
+一个类（无第三方 import）。CI 实测（run 47543261676，Build jar 之后打的数）：
+
+| 指标 | `main`（4cec687） | 本分支 | 差 |
+|---|---|---|---|
+| `build/libs/aiscaffold-1.0.0.jar` 字节 | 197 136 | 200 935 | **+3 799（< 5 KB）** |
+| 嵌套 `.jar` 条目（jarJar） | 0 | **0** | 0 |
+| `.class` 条目 | 71 | 72 | +1（`ActivityStamp.class`，6 476 B） |
+
+条目级 diff 只有三处：`+ ActivityStamp.class`、`HttpApiServer.class` 23 807 → 24 321 B、
+`META-INF/neoforge.mods.toml` 2 352 → 2 607 B（`main` 上那个 jar 是更早一次构建留下的，模板展开后字节数不同）。
+没有多出任何依赖类。
 
 ## 7. 门禁与 CI
 
 CI 走 `.github/workflows/build.yml`（push + PR 触发，`ubuntu-latest`，JDK 21），流水线是
-`./gradlew test --no-build-cache` → `./gradlew runData` → `./gradlew build`。
-**这是本仓库第一次真的跑单测** —— 之前工作流注释写的是「当前没有 src/test，test 以 NO-SOURCE 通过」。
+`./gradlew test --no-build-cache` → `./gradlew runData` → `./gradlew build` → 报告 jar 体积 → 上传 jar artifact。
+**这是本仓库第一次真的跑单测** —— 之前工作流注释写的是「当前没有 src/test，test 以 NO-SOURCE 通过」，现已改掉。
 
-- CI 运行：<待第一次 CI 跑完后填>
+- CI 运行（全绿）：<https://github.com/YuMo-233/mc-ai-scaffold/actions/runs/47543261676>（PR 触发）
+  / <https://github.com/YuMo-233/mc-ai-scaffold/actions/runs/47543269048>（push 触发）
+- 8 个用例在 CI 日志里逐个 `PASSED`；`BUILD SUCCESSFUL`（test / runData / build 三步都是）。
+
+踩到的两个坑（都在本分支修掉了）：
+
+1. **CI 第一次真跑单测就红**：`ActivityStamp` 的 `static LOGGER` 初始化时
+   `NoClassDefFoundError: org/slf4j/LoggerFactory` —— NeoForge 的日志实现只在 `compileOnly`/开发运行时，
+   `test` 运行时 classpath 上没有 slf4j。改成 `testImplementation 'org.slf4j:slf4j-api:2.0.16'` +
+   `testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.16'`（后者只为让 WARN 真能打出来）。
+2. **jarJar 计数假阳性**：`unzip -l "$JAR" | grep -c '\.jar$'` 会把表头 `Archive: ….jar` 算成一条，
+   报出「nested_jars=1」。改用 `unzip -Z1`（只列条目名）后是 0。
 
 本地没有跑 `build` / `test` / `runClient`（按任务要求，非图形化验证一律走 CI；本机只有一个视觉槽，归协调者统一分配）。
+G-ACT-3 的 curl 部分与 G-ACT-4 的落盘位置需要真机，本单未跑，已记进 `docs/debug_md/aiscaffold_debug.md` §9。
