@@ -21,5 +21,25 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build with Gradle
-        run: ./gradlew build
+      # 仓库里 gradlew 的权限位是 100644，runner 上直接执行会 "Permission denied"（exit 126）。
+      - name: 修复 gradlew 可执行权限
+        run: chmod +x gradlew
+
+      # 仓库的 gradle.properties 里写死了本机路径 org.gradle.java.home=C:/Program Files/Java/jdk-21.0.11
+      # （本地构建专用，禁止改），那路径在 runner 上不存在，Gradle 会直接报
+      # "Java home supplied is invalid" 退出。CI 上删掉这一行，用 setup-java 给的 JDK 21 即可。
+      - name: 去掉本机专用的 org.gradle.java.home
+        run: sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
+
+      # 本仓库当前没有 src/test 测试源码，test 任务会以 NO-SOURCE 快速通过；保留该步骤作为后续单测入口。
+      # --no-build-cache：确保以后有单测时每次都真正执行，而不是复用 build cache 里的旧结果。
+      - name: Unit tests
+        run: ./gradlew test --no-build-cache --console=plain
+
+      # data() 运行配置：执行数据生成并输出到 src/generated/resources。
+      - name: Datagen
+        run: ./gradlew runData --console=plain
+
+      # 保留原有构建：编译、检查并产出 jar。
+      - name: Build jar
+        run: ./gradlew build --console=plain
