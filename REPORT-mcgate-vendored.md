@@ -76,7 +76,7 @@ if (-not [string]::IsNullOrWhiteSpace($env:MCADB_SELF_DIR)) {
 | G-V4 | `head -c 3 bin/mcgate.ps1` = `ef bb bf`（UTF-8 BOM） |
 | G-V5 | 回归 15/15：`--help` / `launch --help`（含 `--gate <path>`、`--keep-gate`）/ `stop --help`、无启动记录 `stop` 退出 1 且 `no launch record`、写 `run/.mcadb-launch.json`（PID 活着但不是客户端）后 `stop` 输出 `stale launch record removed`、记录删除、非客户端进程没被杀、槽已还、再 `stop` 退出 1 |
 | G-V6 | `./gradlew build` 输出 `BUILD SUCCESSFUL in 6s`（`7 actionable tasks: 4 executed, 3 from cache`） |
-| G-V7 | 见 PR checks |
+| G-V7 | PR #4 checks 全绿：`windows-selftest` pass 23s（push）/ 29s（PR），`build` pass 1m1s / 49s（run 47624327989、47624372161） |
 
 ## 七、搬脚本时踩的三个坑（都已修，写在这防复发）
 
