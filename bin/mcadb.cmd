@@ -516,18 +516,23 @@ function Invoke-GateRelease([string]$Holder, [string]$GateOverride) {
 }
 
 function Invoke-GateVerify([string]$GatePath, [string]$Holder) {
-    # 只读：问槽到底是不是这个 holder 拿着（mcgate verify，0=是 1=不是）
+    # 只读：问槽到底是不是这个 holder 拿着（mcgate verify，0=是 1=不是）。
+    # 2026-12-07: --strict 让「持了槽但没有 clientpid/rundir 的盲槽」也算不安全，
+    # 盲槽既看不见客户端也做不了空闲回收，正是「窗口开着没人管」的来源。
     if ([string]::IsNullOrWhiteSpace($GatePath)) { return $null }
     if ([string]::IsNullOrWhiteSpace($Holder)) { return $null }
-    return Invoke-Mcgate $GatePath @('verify', '--holder', $Holder, '--kind', 'visual')
+    return Invoke-Mcgate $GatePath @('verify', '--holder', $Holder, '--kind', 'visual', '--strict')
 }
 
-function Invoke-GateAttach([string]$GatePath, [string]$Holder, [int]$ClientPid) {
-    # 把真实客户端 PID 写进槽，回收时门才知道该杀哪个进程
+function Invoke-GateAttach([string]$GatePath, [string]$Holder, [int]$ClientPid, [string]$RunDir = '') {
+    # 把真实客户端 PID 写进槽，回收时门才知道该杀哪个进程；顺手写进 --run-dir
+    # （mcgate 也会从客户端命令行反查，这里给出已知值更可靠）。
     if ([string]::IsNullOrWhiteSpace($GatePath)) { return $null }
     if ([string]::IsNullOrWhiteSpace($Holder)) { return $null }
     if ($ClientPid -le 0) { return $null }
-    return Invoke-Mcgate $GatePath @('attach', '--holder', $Holder, '--client-pid', [string]$ClientPid, '--kind', 'visual')
+    $a = @('attach', '--holder', $Holder, '--client-pid', [string]$ClientPid, '--kind', 'visual')
+    if (-not [string]::IsNullOrWhiteSpace($RunDir)) { $a += @('--run-dir', $RunDir) }
+    return Invoke-Mcgate $GatePath $a
 }
 
 # Windows 路径比较：斜杠统一成反斜杠、去尾部反斜杠、去引号，再 -ieq。
@@ -793,11 +798,18 @@ function Invoke-Launch([string[]]$Arguments) {
         if ($gateAcquired) { $attachHolder = $holder }
         elseif ($gateVerified) { $attachHolder = $opt.GateHolder }
         if ($attachHolder -and $gatePath) {
-            $ar = Invoke-GateAttach $gatePath $attachHolder $clientPid
+            $ar = Invoke-GateAttach $gatePath $attachHolder $clientPid $runDir
             if ($null -eq $ar -or $ar.Code -ne 0) {
                 $why = 'no mcgate'
                 if ($null -ne $ar) { $why = 'exit ' + $ar.Code + ': ' + ($ar.Text -replace "`r?`n", ' | ') }
-                Err ('warn: mcgate attach failed: ' + $why)
+                # 客户端已经起来了但门不认识它：这就是 2026-12-06 那个幽灵窗口的来源。
+                # 以前只 warn 了事，于是窗口开着没人管。现在必须把刚起好的客户端停掉再退出，
+                # 只停自己这一个 PID，绝不碰别人的。
+                Err ('ERROR: mcgate attach failed (' + $why + ') -- stopping the client this launch just started (pid ' + $clientPid + ') instead of leaving a window nobody owns')
+                if (Test-ProcessAlive $clientPid) {
+                    try { Stop-Process -Id $clientPid -Force -ErrorAction Stop } catch { }
+                }
+                exit 7
             }
         }
 

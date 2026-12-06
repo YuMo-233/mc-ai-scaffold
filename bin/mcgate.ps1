@@ -7,6 +7,15 @@
   [switch]$Force,
   [Alias("no-kill")][switch]$NoKill,
   [Alias("no-idle-check")][switch]$NoIdleCheck,
+  # 2026-12-07：visual 槽不带 rundir 时，门既看不到活动戳也找不回客户端，只能等 deadline。
+  # 以前 --no-idle-check 只打一条 WARNING 就发槽，于是「窗口开着没人管」的幽灵槽就是从这来的。
+  # 现在这种槽必须额外给这个确认值，否则 acquire 直接 exit 1。
+  [Alias("accept-blind-slot", "force-blind-slot")][switch]$AcceptBlindSlot,
+  # 注意：这里不能加 [Alias("json")] —— PowerShell 5.1 的别名不区分大小写，会把
+  # 别名 "json" 当成和参数名 $Json 同名，直接 ParameterNameConflictsWithAlias 报错。
+  # --json 本来就能按参数名命中（大小写不敏感），所以别名多余。
+  [switch]$Json,
+  [switch]$Strict,
   [Alias("client-pid")][int]$ClientPid = 0,
   [Alias("idle-min")][int]$IdleMin = 4,
   [Alias("boot-grace-min")][int]$BootGraceMin = 10,
@@ -67,7 +76,7 @@ function Read-Owner([string]$dir) {
 # Rewrite a slot's owner.txt from a hashtable. Every field the caller did not touch is
 # written back verbatim, so `renew` / `attach` never drop rundir or clientpid.
 function Write-Owner([string]$dir, [hashtable]$owner) {
-  $known = @("holder", "kind", "pid", "start", "deadline", "rundir", "clientpid", "idlecheck")
+  $known = @("holder", "kind", "pid", "start", "deadline", "rundir", "clientpid", "idlecheck", "blind")
   $out = @()
   foreach ($k in $known) { $out += ([string]$k + "=" + [string]$owner[$k]) }
   foreach ($k in $owner.Keys) { if ($known -notcontains $k) { $out += ([string]$k + "=" + [string]$owner[$k]) } }
@@ -86,13 +95,13 @@ function Get-RemainingSecs($owner) {
   # -1 keeps the old "no deadline recorded" display; a *passed* deadline is told apart by
   # Get-Deadline in Clear-Expired (it used to be swallowed by this -1 and silently dropped).
   if ($null -eq $d) { return -1 }
-  return [int]($d - [datetime]::UtcNow).TotalSeconds
+  return ConvertTo-GateSecs ($d - [datetime]::UtcNow).TotalSeconds
 }
 
 # How long has this slot gone without an aiscaffold API request?
 # -1 = cannot tell (no --run-dir recorded, or the client never wrote a stamp).
 function Get-IdleSecs($owner, [bool]$Quiet = $false) {
-  if (-not $owner.rundir) { return -1 }
+  if (-not (Test-IdleReclaimable $owner)) { return -1 }
   # Never let a bad --run-dir (stray quote, typo, dead drive) kill `status`:
   # one unreadable slot must not take down the whole gate report.
   $stamp = $null
@@ -138,10 +147,81 @@ function Get-IdleSecs($owner, [bool]$Quiet = $false) {
   # a stamp older than this acquisition belongs to a previous run
   if ($sinceStart -gt 0 -and $sinceStart -lt $age) { $age = $sinceStart }
   if ($age -lt 0) { return 0 }
-  return [int]$age
+  return ConvertTo-GateSecs $age
+}
+
+# 秒数裁到 Int32 范围。
+# deadline 可以被人写成很远（selftest 里就写过 2099-01-01），(deadline - now).TotalSeconds
+# 会到 20 亿以上，[int] 强转直接抛 "Value was too large or too small for Int32"，
+# 结果是连 `mcgate status` 都会崩。这里裁到 [int]::MaxValue：上限约 68 年，够看，也不会溢出。
+function ConvertTo-GateSecs([double]$Seconds) {
+  if ([double]::IsNaN($Seconds) -or $Seconds -lt 0) { return 0 }
+  if ($Seconds -gt [int]::MaxValue) { return [int]::MaxValue }
+  return [int]$Seconds
 }
 
 # ---- path / process helpers ------------------------------------------------
+
+# 槽目录名（visual-1 / headless-2）里的 kind 前缀必须和 owner.txt 记的 kind 一致。
+# 2026-12-07: 以前完全不校验，`--kind visual` 却落在 headless-* 目录（或反过来）也照样跑，
+# 于是 status/回收按目录名找、owner 却自称另一种 kind，两边对不上就成了没人认领的槽。
+function Get-SlotDirKind([string]$slotName) {
+  $i = $slotName.LastIndexOf("-")
+  if ($i -le 0) { return "" }
+  return $slotName.Substring(0, $i)
+}
+
+function Test-SlotKindMatch([string]$slotName, $owner) {
+  $want = Get-SlotDirKind $slotName
+  if (-not $want) { return $true }
+  if ($null -eq $owner) { return $true }
+  $have = [string]$owner.kind
+  if ([string]::IsNullOrWhiteSpace($have)) { return $true }
+  return ($have -ieq $want)
+}
+
+# 永远不可能触发，客户端也没有任何活动戳可看。blind=1 只是给人/工具看的一个标记，
+# 真正判定的是 rundir 可不可读。
+function Test-BlindOwner($owner) {
+  if ($null -eq $owner) { return $true }
+  $rd = [string]$owner.rundir
+  if ([string]::IsNullOrWhiteSpace($rd)) { return $true }
+  if ($rd -ieq "unknown") { return $true }
+  return $false
+}
+
+# 这个槽能不能被 idle 回收：盲槽不行（没有可读的活动戳）。
+function Test-IdleReclaimable($owner) {
+  if (Test-BlindOwner $owner) { return $false }
+  return $true
+}
+
+# 从 java 进程的命令行里反查它的工作目录（--gameDir / -Dfml.gameDir / --assetsDir）。
+# 2026-12-07: attach 不再依赖调用方给对 --run-dir，能从客户端自己读出来。
+function Get-ProcessGameDir([int]$ProcessId) {
+  if ($ProcessId -le 0) { return "" }
+  if ($script:ProcCache) {
+    $hit = $script:ProcCache | Where-Object { $_.Pid -eq $ProcessId } | Select-Object -First 1
+    if ($hit) {
+      $gd = Get-CmdValue $hit.CommandLine "gameDir"
+      if (-not $gd) { $gd = Get-CmdValue $hit.CommandLine "assetsDir" }
+      if (-not $gd) { $gd = Get-CmdValue $hit.CommandLine "fml.gameDir" }
+      if ($gd) { return ConvertTo-GatePath $gd }
+    }
+  }
+  try {
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name='java.exe' or Name='javaw.exe'" -ErrorAction Stop)
+  } catch { return "" }
+  foreach ($x in $procs) {
+    if ([int]$x.ProcessId -ne $ProcessId) { continue }
+    $cl = [string]$x.CommandLine
+    $gd = Get-CmdValue $cl "gameDir"
+    if (-not $gd) { $gd = Get-CmdValue $cl "assetsDir" }
+    if (-not $gd) { $gd = Get-CmdValue $cl "fml.gameDir" }
+    if ($gd) { return ConvertTo-GatePath $gd }
+  }
+  return ""
+}
 
 # Windows path compare: slash -> backslash, drop a trailing backslash, then -ieq.
 # Deliberately NOT a [/\\] character class in a regex: this file is read by Windows
@@ -217,10 +297,16 @@ function Get-SlotClientText($owner) {
   if ($owner.clientpid) { [void][int]::TryParse([string]$owner.clientpid, [ref]$cp) }
   if ($cp -gt 0) {
     if (Test-ProcessAlive $cp) { return ("client=" + $cp + " (alive)") }
+    # 记了 pid 但进程已经没了，又没有 rundir 可以反查 -> 门对这个槽完全是瞎的。
+    if (Test-BlindOwner $owner) { return "client=UNATTACHED (rundir unknown; idle reclaim off)" }
     return ("client=" + $cp + " (dead)")
   }
   $found = @(Get-SlotClients $owner)
   if ($found.Count -eq 1) { return ("client=" + $found[0] + " (alive)") }
+  # 2026-12-07: 没有 clientpid 又没有 rundir 的槽就是幽灵窗口的来源（rundir 空 = 既读不到
+  # 活动戳也反查不到客户端），status 必须把它喊出来，不能一句 not-recorded 带过。
+  if (Test-BlindOwner $owner) { return "client=UNATTACHED (rundir unknown; idle reclaim off)" }
+  if ($found.Count -gt 1) { return ("client=MULTI(" + ($found -join ",") + ") (alive)") }
   return "client=not-recorded"
 }
 
@@ -306,6 +392,38 @@ function Get-McProcessCounts {
 }
 
 function Show-Status([string[]]$slots, [string]$k) {
+  if ($Json) {
+    $items = @()
+    foreach ($s in $slots) {
+      $dir = Join-Path $root $s
+      if (-not (Test-Path $dir)) {
+        $items += ([ordered]@{ slot = $s; state = "free" })
+        continue
+      }
+      $o = Read-Owner $dir
+      $idle = Get-IdleSecs $o $true
+      $ct = Get-SlotClientText $o
+      $items += ([ordered]@{
+        slot = $s
+        state = "busy"
+        holder = [string]$o.holder
+        kind = [string]$o.kind
+        pid = [string]$o.pid
+        remaining = (Get-RemainingSecs $o)
+        idle = $(if ($idle -ge 0) { $idle } else { $null })
+        clientpid = [string]$o.clientpid
+        rundir = [string]$o.rundir
+        blind = (Test-BlindOwner $o)
+        kindMismatch = (-not (Test-SlotKindMatch $s $o))
+        unattached = ($ct -match "UNATTACHED")
+        client = $ct
+      })
+    }
+    $cnt = Get-McProcessCounts
+    $doc = [ordered]@{ ok = $true; root = $root; kind = $k; slots = $items; clients = $cnt.Clients; tests = $cnt.Tests }
+    Write-Output ($doc | ConvertTo-Json -Depth 6 -Compress)
+    return
+  }
   Write-Output ("gate root : " + $root)
   Write-Output ("kind      : " + $k)
   foreach ($s in $slots) {
@@ -316,7 +434,13 @@ function Show-Status([string[]]$slots, [string]$k) {
       $idleTxt = ""
       $idle = Get-IdleSecs $o
       if ($IdleMin -gt 0 -and $idle -ge 0) { $idleTxt = "  idle=" + [int]$idle + "s (reclaim at " + ($IdleMin * 60) + "s)" }
-      Write-Output ("  [" + $s + "] BUSY   holder=" + $o.holder + "  pid=" + $o.pid + "  remaining=" + $left + "s" + $idleTxt + "  " + (Get-SlotClientText $o))
+      $blindTxt = ""
+      if (Test-BlindOwner $o) { $blindTxt = "  blind=1" }
+      $kindTxt = ""
+      if (-not (Test-SlotKindMatch $s $o)) {
+        $kindTxt = "  KIND-MISMATCH(dir=" + (Get-SlotDirKind $s) + " recorded=" + $o.kind + ")"
+      }
+      Write-Output ("  [" + $s + "] BUSY   holder=" + $o.holder + "  pid=" + $o.pid + "  remaining=" + $left + "s" + $idleTxt + $blindTxt + $kindTxt + "  " + (Get-SlotClientText $o))
     } else {
       Write-Output ("  [" + $s + "] free")
     }
@@ -388,6 +512,10 @@ switch ($Action.ToLower()) {
       if ($o.holder -eq $Holder) { $target = $o; $targetDir = $dir; $targetSlot = $s; break }
     }
     if (-not $target) { Write-Output ("ERROR: no slot held by " + $Holder); exit 1 }
+    if (-not (Test-SlotKindMatch $targetSlot $target)) {
+      Write-Output ("ERROR: slot dir " + $targetSlot + " says kind=" + (Get-SlotDirKind $targetSlot) + " but owner.txt records kind=" + $target.kind + "; fix or release the slot first (mcgate release --holder " + $Holder + ")")
+      exit 3
+    }
     $cp = $ClientPid
     if ($cp -gt 0) {
       if (-not (Test-ProcessAlive $cp)) { Write-Output ("ERROR: client pid " + $cp + " is not running"); exit 1 }
@@ -404,8 +532,26 @@ switch ($Action.ToLower()) {
       $cp = [int]$found[0]
     }
     $target.clientpid = [string]$cp
+    # 2026-12-07: attach 自己补 rundir -- 槽里没有 rundir 就没法看活动戳、也没法在回收时
+    # 找回客户端，attach 正好手里有真实 PID，顺手从命令行反查一次，别再依赖调用方给对。
+    $rundirTxt = ""
+    if ($RunDir) {
+      $target.rundir = (ConvertTo-GatePath $RunDir)
+      $rundirTxt = " rundir=" + $target.rundir + " (from --run-dir)"
+    } elseif (Test-BlindOwner $target) {
+      $gd = Get-ProcessGameDir $cp
+      if ($gd) {
+        $target.rundir = $gd
+        $rundirTxt = " rundir=" + $gd + " (probed from client command line)"
+      } else {
+        $target.rundir = "unknown"
+        $rundirTxt = " rundir=unknown (probe failed)"
+        Write-Output ("WARN: slot holder=" + $Holder + " has clientpid but no rundir; idle reclaim will stay off")
+      }
+    }
+    if (Test-BlindOwner $target) { $target.blind = "1" } else { $target.blind = "0" }
     Write-Owner $targetDir $target
-    Write-Output ("ATTACHED slot=" + $targetSlot + " holder=" + $Holder + " client=" + $cp)
+    Write-Output ("ATTACHED slot=" + $targetSlot + " holder=" + $Holder + " client=" + $cp + $rundirTxt)
     exit 0
   }
   "verify" {
@@ -415,7 +561,23 @@ switch ($Action.ToLower()) {
       $dir = Join-Path $root $s
       if (-not (Test-Path $dir)) { continue }
       $o = Read-Owner $dir
-      if ($o.holder -eq $Holder) { Write-Output ("OK slot=" + $s + " holder=" + $Holder); exit 0 }
+      if ($o.holder -eq $Holder) {
+        if (-not (Test-SlotKindMatch $s $o)) {
+          Write-Output ("UNSAFE slot=" + $s + " holder=" + $Holder + ": dir kind=" + (Get-SlotDirKind $s) + " != recorded kind=" + $o.kind)
+          if ($Strict) { exit 1 }
+        }
+        # 2026-12-07: 持槽不等于安全。盲槽（没有 rundir）的 idle 回收永远不触发，
+        # deadline 到了也杀不到进程，窗口就挂到天荒地老。strict 下直接判不安全。
+        if (Test-BlindOwner $o) {
+          Write-Output ("slot is blind: no clientpid/rundir, idle reclaim off")
+          Write-Output ("UNSAFE slot=" + $s + " holder=" + $Holder + " rundir='" + $o.rundir + "' clientpid='" + $o.clientpid + "'")
+          if ($Strict) { exit 1 }
+          Write-Output ("OK slot=" + $s + " holder=" + $Holder + " (not strict: blind slot accepted)")
+          exit 0
+        }
+        Write-Output ("OK slot=" + $s + " holder=" + $Holder)
+        exit 0
+      }
     }
     Write-Output ("NO slot=" + $Kind + " holder=" + $Holder)
     exit 1
@@ -425,11 +587,16 @@ switch ($Action.ToLower()) {
     # A visual slot without a run dir can never be idle-reclaimed (no stamp to look at),
     # and it can never find its client again -- that is how stale windows piled up.
     if ($Kind -eq "visual" -and -not $RunDir -and -not $NoIdleCheck) {
-      Write-Output "ERROR: visual slots require --run-dir <worktree>/run (idle reclaim would be impossible); pass --no-idle-check to override"
+      Write-Output "ERROR: visual slots require --run-dir <worktree>/run (idle reclaim would be impossible); pass --no-idle-check --accept-blind-slot to override"
       exit 1
     }
-    if ($Kind -eq "visual" -and -not $RunDir) {
-      Write-Output "WARNING: slot created without idle reclaim (--no-idle-check); only --hold/deadline will free it"
+    # 2026-12-07: --no-idle-check 以前只打一条 WARNING 就发槽，于是有人拿到一个既看不到
+    # 活动戳、又找不回客户端的槽（现场：owner.txt 里 rundir= clientpid= idlecheck=0），
+    # 4 分钟空闲回收永远不触发，deadline 到了也只删 owner.txt，窗口就成了没人管的幽灵。
+    # 现在这条路必须显式确认，缺了确认值直接拒绝。
+    if ($Kind -eq "visual" -and -not $RunDir -and -not $AcceptBlindSlot) {
+      Write-Output "ERROR: a visual slot without --run-dir is a blind slot: idle reclaim and client reclaim both stop working, so the window keeps running until the deadline. Pass --accept-blind-slot if you really want it (and free it by hand), or pass --run-dir <worktree>/run"
+      exit 1
     }
     if ($Hold -lt 1) { $Hold = 1 }
     if ($Hold -gt 180) { $Hold = 180 }
@@ -448,13 +615,19 @@ switch ($Action.ToLower()) {
             pid = [string]$PID
             start = $started.ToString("o")
             deadline = $deadline.ToString("o")
-            rundir = $RunDir
+            rundir = (ConvertTo-GatePath $RunDir)
             clientpid = ""
             idlecheck = "1"
+            blind = "0"
           }
-          if ($NoIdleCheck) { $body.idlecheck = "0" }
+          # 盲槽（没有 rundir）必须同时标 idlecheck=0 与 blind=1，status / verify / selftest
+          # 都靠这两个字段一眼认出「这个槽门管不了」。
+          if ($NoIdleCheck -or -not $RunDir) { $body.idlecheck = "0" }
+          if (-not $RunDir) { $body.blind = "1" }
           Write-Owner $dir $body
-          Write-Output ("ACQUIRED slot=" + $s + " holder=" + $Holder + " hold=" + $Hold + "min deadline=" + $deadline.ToString("o"))
+          $blindTxt = ""
+          if ($body.blind -eq "1") { $blindTxt = " blind=1 (no rundir: idle reclaim off, free this slot by hand)" }
+          Write-Output ("ACQUIRED slot=" + $s + " holder=" + $Holder + " hold=" + $Hold + "min deadline=" + $deadline.ToString("o") + $blindTxt)
           exit 0
         } catch {
           # someone else got this slot first
@@ -501,10 +674,10 @@ switch ($Action.ToLower()) {
   default {
     Write-Output "mcgate: machine-wide Minecraft instance gate"
     Write-Output ""
-    Write-Output "  mcgate status  [--kind visual|headless] [--visual-slots N] [--headless-slots N] [--no-kill]"
-    Write-Output "  mcgate acquire --holder <name> [--kind visual|headless] [--hold <minutes>] [--timeout <seconds>] [--run-dir <client run dir>] [--no-idle-check]"
-    Write-Output "  mcgate attach  --holder <name> [--client-pid <pid>] [--kind visual]"
-    Write-Output "  mcgate verify  --holder <name> [--kind visual]"
+    Write-Output "  mcgate status  [--kind visual|headless] [--visual-slots N] [--headless-slots N] [--no-kill] [--json]"
+    Write-Output "  mcgate acquire --holder <name> [--kind visual|headless] [--hold <minutes>] [--timeout <seconds>] [--run-dir <client run dir>] [--no-idle-check --accept-blind-slot]"
+    Write-Output "  mcgate attach  --holder <name> [--client-pid <pid>] [--run-dir <client run dir>] [--kind visual]"
+    Write-Output "  mcgate verify  --holder <name> [--kind visual] [--strict]"
     Write-Output "  mcgate renew   --holder <name> [--hold <minutes>]"
     Write-Output "  mcgate release --holder <name> [--kind ...] [--force]"
     Write-Output ""
@@ -525,6 +698,12 @@ switch ($Action.ToLower()) {
     Write-Output "                 Required for visual slots: without it the gate can neither see the client"
     Write-Output "                 going idle nor find the window again."
     Write-Output "  --no-idle-check : create a visual slot without a run dir anyway (no idle reclaim)."
+    Write-Output "                 A visual slot without --run-dir is a BLIND slot: idle reclaim and client"
+    Write-Output "                 reclaim both stop working, so nothing frees it before the deadline."
+    Write-Output "                 It now needs --accept-blind-slot as an explicit confirmation."
+    Write-Output "  --accept-blind-slot : confirm you really want a blind slot (visual + no --run-dir)."
+    Write-Output "  --strict    : verify treats a blind slot (no clientpid/rundir) as UNSAFE and exits 1."
+    Write-Output "  --json      : status prints one JSON document instead of the human report."
     Write-Output "  --no-kill   : on reclaim keep the slot and the client (prints KEPT) instead of killing it."
     Write-Output "  --force     : release even though the slot's client is still running (slot only, no kill)."
     Write-Output ""
