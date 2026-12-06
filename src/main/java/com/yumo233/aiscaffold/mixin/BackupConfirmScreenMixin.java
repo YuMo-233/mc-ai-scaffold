@@ -40,10 +40,6 @@ public abstract class BackupConfirmScreenMixin {
         if (this.aiscaffold$autoConfirmed) {
             return;
         }
-        this.aiscaffold$autoConfirmed = AutoConfirm.pressButtonOnce(
-                (BackupConfirmScreen) (Object) this,
-                "selectWorld.backupQuestion.experimental",
-                "selectWorld.backupJoinSkipButton",
-                "打开实验性/沙盘存档的备份确认框");
+        this.aiscaffold$autoConfirmed = AutoConfirm.experimentalWorldConfirm((BackupConfirmScreen) (Object) this);
     }
 }

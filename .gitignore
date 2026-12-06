@@ -49,6 +49,10 @@ repo/
 # 性能模组档排查的临时产物（日志/jar 副本/反编译），不进 git
 .tmp-perf/
 
+# 反编译的 MC 源码与临时验证脚本，不进 git
+.tmp-mcsrc/
+.tmp-tools/
+
 ### 调试截图（可由命令重现，不入库） ###
 docs/debug_shots/
 

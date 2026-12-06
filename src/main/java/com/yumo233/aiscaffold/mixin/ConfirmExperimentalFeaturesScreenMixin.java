@@ -1,6 +1,7 @@
 package com.yumo233.aiscaffold.mixin;
 
 import com.yumo233.aiscaffold.client.AutoConfirm;
+import com.yumo233.aiscaffold.config.ScaffoldConfig;
 import net.minecraft.client.gui.screens.worldselection.ConfirmExperimentalFeaturesScreen;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -34,6 +35,8 @@ public abstract class ConfirmExperimentalFeaturesScreenMixin {
                 (ConfirmExperimentalFeaturesScreen) (Object) this,
                 "selectWorld.experimental.title",
                 "gui.proceed",
-                "新建世界的实验性特性确认框");
+                "新建世界的实验性特性确认框",
+                "client.autoConfirmExperimentalWorld",
+                ScaffoldConfig.snapshot().clientAutoConfirmExperimentalWorld());
     }
 }

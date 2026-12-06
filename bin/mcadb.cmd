@@ -710,6 +710,41 @@ function Invoke-Launch([string[]]$Arguments) {
         Set-ConfigPort $configPath $opt.Port
     }
 
+    # ---- 4.5) options.txt: 补 onboardAccessibility:false -------------------
+    # 原版首次启动的辅助功能引导（AccessibilityOnboardingScreen，标题 Welcome to
+    # Minecraft!）只要 options.txt 里没有 onboardAccessibility:false 就会排在主菜单之前，
+    # 不点 Continue 就一直挡着，无人值守的客户端等于死在门口。Java 侧本来还有一道自动按
+    # （client.autoDismissBlockingScreens），这里再兜一层：launch 前直接把这个键写成 false，
+    # 即使 Java 侧开关被关掉，走 mcadb 的客户端也不会被卡。
+    try {
+        if (-not [IO.Directory]::Exists($runDir)) { [IO.Directory]::CreateDirectory($runDir) | Out-Null }
+        $optionsPath = Join-Path $runDir 'options.txt'
+        $onboardLine = 'onboardAccessibility:false'
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        if (-not (Test-Path -LiteralPath $optionsPath)) {
+            [IO.File]::WriteAllText($optionsPath, $onboardLine + "`r`n", $utf8NoBom)
+            Write-Host ('options.txt: 新建 ' + $optionsPath + '，写入 ' + $onboardLine)
+        } else {
+            $lines = @([IO.File]::ReadAllLines($optionsPath))
+            $idx = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match '^\s*onboardAccessibility\s*:') { $idx = $i; break }
+            }
+            if ($idx -lt 0) {
+                $sep = if ($lines.Count -gt 0) { "`r`n" } else { '' }
+                [IO.File]::AppendAllText($optionsPath, $sep + $onboardLine + "`r`n", $utf8NoBom)
+                Write-Host ('options.txt: 补写 ' + $onboardLine)
+            } elseif ($lines[$idx].Trim() -ne $onboardLine) {
+                $lines[$idx] = $onboardLine
+                $sw = New-Object System.IO.StreamWriter($optionsPath, $false, $utf8NoBom)
+                try { $sw.Write([string]::Join("`r`n", $lines) + "`r`n") } finally { $sw.Close() }
+                Write-Host ('options.txt: 修正 ' + $onboardLine)
+            }
+        }
+    } catch {
+        Err ('warn: 补 options.txt 的 onboardAccessibility:false 失败: ' + $_.Exception.Message)
+    }
+
     $holder = 'mcadb:' + (Split-Path -Leaf $project)
     $gateAcquired = $false
     # $gatePath 在 2.5) 里可能已经找到了（--no-gate --gate-holder 那条路），这里不能清空

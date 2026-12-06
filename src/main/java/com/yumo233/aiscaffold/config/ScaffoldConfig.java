@@ -29,6 +29,7 @@ public final class ScaffoldConfig {
     public static final ModConfigSpec.BooleanValue CLIENT_GATE_GUARD;
     public static final ModConfigSpec.ConfigValue<String> CLIENT_GATE_ROOT;
     public static final ModConfigSpec.BooleanValue CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD;
+    public static final ModConfigSpec.BooleanValue CLIENT_AUTO_DISMISS_BLOCKING_SCREENS;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder()
@@ -85,6 +86,12 @@ public final class ScaffoldConfig {
                         "打开后：自动按「I know what I'm doing!」（selectWorld.backupJoinSkipButton），并让 MC 把",
                         "confirmedExperimentalSettings 写成 1（下次打开就不再弹了）。")
                 .define("autoConfirmExperimentalWorld", true);
+        CLIENT_AUTO_DISMISS_BLOCKING_SCREENS = builder
+                .comment("【无人值守】自动按掉其他「一次性、会挡住启动」的原版界面（目前是首次启动的辅助功能引导）。",
+                        "目标：AccessibilityOnboardingScreen（Welcome to Minecraft! / Narrator / Continue），",
+                        "以及同类的、只在首次或有条件出现一次、不点就没法往下走的界面。",
+                        "打开后：这些界面 init 完自动按一次「继续」，等价于人手点一次；关掉后保持原样等人点。")
+                .define("autoDismissBlockingScreens", true);
         builder.pop();
 
         SPEC = builder.build();
@@ -98,10 +105,11 @@ public final class ScaffoldConfig {
     public record Snapshot(boolean httpEnabled, int httpPort, String httpToken, int schedulerMaxTasks,
                            boolean clientForceNoPause, boolean clientSoundEnabled,
                            boolean clientGateGuard, String clientGateRoot,
-                           boolean clientAutoConfirmExperimentalWorld) {
+                           boolean clientAutoConfirmExperimentalWorld,
+                           boolean clientAutoDismissBlockingScreens) {
     }
 
-    private static final Snapshot DEFAULT = new Snapshot(true, 25599, "", 1000, true, true, true, "", true);
+    private static final Snapshot DEFAULT = new Snapshot(true, 25599, "", 1000, true, true, true, "", true, true);
 
     private static volatile Snapshot snapshot = DEFAULT;
 
@@ -122,7 +130,8 @@ public final class ScaffoldConfig {
                     CLIENT_SOUND_ENABLED.get(),
                     CLIENT_GATE_GUARD.get(),
                     CLIENT_GATE_ROOT.get() == null ? "" : CLIENT_GATE_ROOT.get().trim(),
-                    CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD.get()
+                    CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD.get(),
+                    CLIENT_AUTO_DISMISS_BLOCKING_SCREENS.get()
             );
         } catch (RuntimeException e) {
             // 配置还没加载 / 值未初始化时保持默认值，不能让游戏崩

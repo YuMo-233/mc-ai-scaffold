@@ -9,7 +9,8 @@
     "AbstractContainerScreenMixin",
     "GuiGraphicsTooltipMixin",
     "BackupConfirmScreenMixin",
-    "ConfirmExperimentalFeaturesScreenMixin"
+    "ConfirmExperimentalFeaturesScreenMixin",
+    "AccessibilityOnboardingScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 1

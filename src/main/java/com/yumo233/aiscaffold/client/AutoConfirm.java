@@ -11,15 +11,22 @@ import org.slf4j.LoggerFactory;
 import java.util.Locale;
 
 /**
- * 启动护栏 B（工单 Item 119）：<b>原版「实验性存档」确认框自动点一次</b>。
+ * 无人值守客户端的「一次性拦截界面」自动按掉器。
  *
- * <p>背景：我们注册了 {@code worldbox:sandbox} 维度，存档 {@code level.dat} 里
- * {@code WasModded=1}、{@code confirmedExperimentalSettings=0}。原版每次打开这种世界都弹
- * 「Worlds using Experimental Settings are not supported」，无人值守的客户端就永远卡在选世界界面。
+ * <p>目前接了两处，共用同一套机制、两个独立开关：
+ * <ul>
+ *   <li><b>实验性存档确认框</b>（{@code client.autoConfirmExperimentalWorld}，见
+ *       {@code BackupConfirmScreenMixin}）：我们注册了 {@code worldbox:sandbox} 维度，存档
+ *       {@code level.dat} 里 {@code WasModded=1}、{@code confirmedExperimentalSettings=0}，
+ *       原版每次打开都弹「Worlds using Experimental Settings are not supported」。</li>
+ *   <li><b>首次启动的辅助功能引导</b>（{@code client.autoDismissBlockingScreens}，见
+ *       {@code AccessibilityOnboardingScreenMixin}）：{@code options.txt} 里没有
+ *       {@code onboardAccessibility:false} 时出现，不点 Continue 就一直挡在主菜单之前。</li>
+ * </ul>
  *
- * <p>做法：mixin 挂在确认界面的 {@code init} 尾巴上，按标题判断是不是那个框，然后把「我知道我在做什么」按钮
- * 推迟一帧按下去。等价于人手点一次——原版那个按钮的回调自己会把 {@code confirmedExperimentalSettings}
- * 写成 1（NeoForge 的 {@code PrimaryLevelData#withConfirmedWarning}），所以第二次打开就不再弹了。
+ * <p>做法：mixin 挂在目标界面的 {@code init} 尾巴上（按钮都建好了），按标题认人、按文案找按钮，
+ * 然后推迟一帧按一次。等价于人手点一次——这些界面自己的按钮回调会顺手把「下次别再弹」的标记写回去，
+ * 所以第二次启动就不会再出现。
  *
  * <p>三条硬要求写在 {@link #pressButtonOnce} 里：
  * <ul>
@@ -38,22 +45,56 @@ public final class AutoConfirm {
     /** 日志锚点，便于在几百行日志里 grep。 */
     public static final String MARK = "MARK aiscaffold.auto_confirm";
 
+    /** 实验性存档备份确认框：标题 /「我知道我在做什么」按钮。 */
+    public static final String EXPERIMENTAL_TITLE = "selectWorld.backupQuestion.experimental";
+    public static final String EXPERIMENTAL_SKIP_BACKUP_BUTTON = "selectWorld.backupJoinSkipButton";
+
+    /** 首次启动的辅助功能引导：标题 /「继续」按钮。 */
+    public static final String ONBOARDING_TITLE = "accessibility.onboarding.screen.title";
+    public static final String ONBOARDING_CONTINUE_BUTTON = "gui.continue";
+
+    /**
+     * 实验性存档确认框（打开已有沙盘世界时弹出的那个）。
+     *
+     * @return true 表示「已经安排好按一次」
+     */
+    public static boolean experimentalWorldConfirm(Screen screen) {
+        return pressButtonOnce(screen, EXPERIMENTAL_TITLE, EXPERIMENTAL_SKIP_BACKUP_BUTTON,
+                "打开实验性/沙盘存档的备份确认框（按完会把 confirmedExperimentalSettings 写成 1）",
+                "client.autoConfirmExperimentalWorld",
+                ScaffoldConfig.snapshot().clientAutoConfirmExperimentalWorld());
+    }
+
+    /**
+     * 首次启动的辅助功能引导（Welcome to Minecraft! / Narrator / Continue）。
+     *
+     * @return true 表示「已经安排好按一次」
+     */
+    public static boolean accessibilityOnboarding(Screen screen) {
+        return pressButtonOnce(screen, ONBOARDING_TITLE, ONBOARDING_CONTINUE_BUTTON,
+                "首次启动的辅助功能引导（按完会把 options.txt 的 onboardAccessibility 写成 false）",
+                "client.autoDismissBlockingScreens",
+                ScaffoldConfig.snapshot().clientAutoDismissBlockingScreens());
+    }
+
     /**
      * 在 {@code screen} 里找标题/按钮文案匹配的那颗按钮，并推迟一帧按一次。
      *
-     * @param screen      刚 init 完的界面
-     * @param titleKey    该界面标题的翻译键；只有标题对得上才动手（避免误点别的确认框）
-     * @param buttonKey   要按的那颗按钮的翻译键
-     * @param why         人话说明，写进日志
+     * @param screen     刚 init 完的界面
+     * @param titleKey   该界面标题的翻译键；只有标题对得上才动手（避免误点别的确认框）
+     * @param buttonKey  要按的那颗按钮的翻译键
+     * @param why        人话说明，写进日志（含「按完会发生什么」）
+     * @param switchName 控制它的配置项名，关掉时写进日志
+     * @param enabled    开关当前值
      * @return true 表示「已经安排好按一次」
      */
-    public static boolean pressButtonOnce(Screen screen, String titleKey, String buttonKey, String why) {
+    public static boolean pressButtonOnce(Screen screen, String titleKey, String buttonKey, String why,
+                                          String switchName, boolean enabled) {
         if (screen == null) {
             return false;
         }
-        ScaffoldConfig.Snapshot config = ScaffoldConfig.snapshot();
-        if (!config.clientAutoConfirmExperimentalWorld()) {
-            LOGGER.info("[aiscaffold] 实验性存档自动确认已关闭（client.autoConfirmExperimentalWorld=false），{} 保持原样等人点。", why);
+        if (!enabled) {
+            LOGGER.info("[aiscaffold] 自动按掉已关闭（{}=false），{} 保持原样等人点。", switchName, why);
             return false;
         }
         String screenTitle = safeString(screen.getTitle());
@@ -75,10 +116,10 @@ public final class AutoConfirm {
         // 而且推迟之后玩家/流程自己换了界面，我们就可以直接放手（不抢焦点）。
         minecraft.execute(() -> {
             if (minecraft.screen != screen) {
-                LOGGER.info("[aiscaffold] {} {}：界面已经换掉，放弃自动确认（不抢焦点）。", MARK, why);
+                LOGGER.info("[aiscaffold] {} {}：界面已经换掉，放弃自动按（不抢焦点）。", MARK, why);
                 return;
             }
-            LOGGER.info("[aiscaffold] {} {}：自动按下「{}」，等价于人手点一次（会把 confirmedExperimentalSettings 写成 1）。",
+            LOGGER.info("[aiscaffold] {} {}：自动按下「{}」，等价于人手点一次。",
                     MARK, why, safeString(button.getMessage()));
             button.onPress();
         });
