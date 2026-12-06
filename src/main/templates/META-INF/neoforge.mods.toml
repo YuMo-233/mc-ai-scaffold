@@ -39,6 +39,12 @@ AI Scaffold —— Minecraft 版 ADB（Android Debug Bridge）。
 给世界开一个 AI 可调用的函数注册表：别的模组把自己的功能注册进来，AI（或人）通过本地 HTTP 接口或游戏内 /scaffold 指令查状态、调函数、定时触发。像调试一个安卓应用一样调试 Minecraft 模组。
 '''
 
+# The [[mixins]] block tells FML to load this mod's mixin config.
+# 只改客户端的两处 vanilla 行为（MouseHandler 的抓/放指针、容器界面的悬停提示），
+# 所以配置里只有 client 段，专用服务器加载时一个注入点都不会碰。
+[[mixins]]
+config="aiscaffold.mixins.json"
+
 # A dependency - use the . to indicate dependency for a specific modid. Dependencies are optional.
 [[dependencies.${mod_id}]] #optional
     # the modid of the dependency

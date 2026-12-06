@@ -224,6 +224,16 @@ dependencies {
     // http://www.gradle.org/docs/current/userguide/artifact_dependencies_tutorial.html
     // http://www.gradle.org/docs/current/userguide/dependency_management.html
 
+    // ---------------------------------------------------------------------------
+    // Mixin（client 注入）：MouseHandler 抓/放指针保坐标 + 容器界面 AI 态吞悬停提示。
+    //
+    // ModDevGradle 2.x 不需要额外的 mixin 插件：Mixin 运行库
+    // （net.fabricmc:sponge-mixin）本来就是 NeoForge userdev 的传递依赖，
+    // 已经在 compileClasspath 上；打包时由 FML 从 mods.toml 的 [[mixins]] 段加载，
+    // 进 dev 运行时和成品 jar 走的是同一条路（没有 refmap，NeoForge 运行时自己重映射）。
+    // 这里只是把版本显式钉住，避免哪天上游改传递依赖时编译期悄悄丢注解。
+    compileOnly "net.fabricmc:sponge-mixin:0.16.4+mixin.0.8.7"
+
     // 单测（G-ACT-2）：只挂在 test 配置上，不参与主代码编译、不进发布 jar。
     // 版本交给 BOM 对齐；Gradle 9 要求显式声明 platform launcher。
     testImplementation platform('org.junit:junit-bom:5.11.4')

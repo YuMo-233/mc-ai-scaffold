@@ -48,3 +48,7 @@ repo/
 
 ### 调试截图（可由命令重现，不入库） ###
 docs/debug_shots/
+
+### 真机验证时重定向到仓库根的 run 日志（不入库） ###
+run-client*.log
+run-server*.log

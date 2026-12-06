@@ -46,6 +46,11 @@ public final class ClientFunctions {
         registered += register("client.text", "输入文本；没有界面时先按 T 打开聊天栏",
                 List.of(Param.stringParam("text")),
                 args -> InputInjector.text((String) args.get("text")));
+        registered += register("client.cursor", "读取光标状态：GUI 坐标 x/y（窗口像素 ÷ GUI 缩放）、指针是否被游戏锁定 grabbed、当前是否 AI 接管 ai",
+                List.of(), args -> CursorControl.snapshot());
+        registered += register("client.move", "把光标移到 GUI 坐标 (x,y)，只移动不点击（悬停验证用）",
+                List.of(Param.intParam("x"), Param.intParam("y")),
+                args -> CursorControl.move(intOf(args, "x"), intOf(args, "y")));
         registered += register("client.enterWorld", "进入一个已有存档（按名字不区分大小写模糊匹配）",
                 List.of(Param.stringParam("world")),
                 args -> ClientGameFlow.enterWorld((String) args.get("world")));

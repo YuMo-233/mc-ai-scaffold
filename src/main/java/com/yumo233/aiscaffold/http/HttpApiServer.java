@@ -455,6 +455,9 @@ public final class HttpApiServer implements HttpHandler {
             routes.put("/api/input/swipe", new ClientRoute("client.swipe", "POST", false));
             routes.put("/api/input/key", new ClientRoute("client.key", "POST", false));
             routes.put("/api/input/text", new ClientRoute("client.text", "POST", false));
+            // 光标：读坐标 / 摆位置。不做 AI 态闸门——HUMAN 态也要能用（悬停对照）
+            routes.put("/api/input/cursor", new ClientRoute("client.cursor", "GET", false));
+            routes.put("/api/input/move", new ClientRoute("client.move", "POST", false));
             routes.put("/api/game/enter", new ClientRoute("client.enterWorld", "POST", false));
             routes.put("/api/game/create", new ClientRoute("client.createWorld", "POST", false));
             routes.put("/api/game/leave", new ClientRoute("client.leaveWorld", "POST", false));
