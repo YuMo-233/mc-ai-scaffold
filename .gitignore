@@ -25,6 +25,9 @@ out/
 .sts4-cache
 bin/*
 !bin/mcadb.cmd
+!bin/mcgate.ps1
+!bin/mcgate.cmd
+!bin/mcgate-selftest.ps1
 !**/src/**/bin/
 
 ### VS Code ###

@@ -64,3 +64,14 @@ jobs:
           name: aiscaffold-jar
           path: build/libs/aiscaffold-1.0.0.jar
           if-no-files-found: error
+  windows-selftest:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 坑位脚本的自检：临时假根目录跑六组断言（acquire/status/renew/release/空闲回收/坏 rundir）。
+      # 用 Windows PowerShell 5.1（powershell.exe）跑，和用户双击 .cmd 时同一套语义。
+      - name: mcgate selftest
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File bin/mcgate-selftest.ps1
+

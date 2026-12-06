@@ -7,6 +7,13 @@ rem =====================================================================
 chcp 65001 >nul
 setlocal
 set "PS1=%TEMP%\mcadb_%RANDOM%%RANDOM%.ps1"
+rem NOTE: every line above the PSCODE marker must stay pure ASCII, and no comment
+rem may repeat that marker literally (the extractor takes the first hit). cmd
+rem re-reads this file by byte offset, so non-ASCII bytes in the bootstrap make
+rem it resume at the wrong offset and execute fragments of the PowerShell tail.
+rem The payload runs from %TEMP%, so $PSScriptRoot is the temp dir; %~dp0 is
+rem handed over here so Find-Mcgate can look next to this .cmd first.
+set "MCADB_SELF_DIR=%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$f=[IO.File]::ReadAllText('%~f0',[Text.Encoding]::UTF8);$m='###PS'+'CODE###';$i=$f.IndexOf($m);[IO.File]::WriteAllText('%PS1%',$f.Substring($i+$m.Length),(New-Object Text.UTF8Encoding $true))"
 if errorlevel 1 (
   echo mcadb: failed to extract PowerShell payload
@@ -448,6 +455,13 @@ function Set-ConfigPort([string]$Path, [int]$Port) {
 
 function Find-Mcgate([string]$Override) {
     $cands = @()
+    # 最高优先：与 mcadb.cmd 同目录的 mcgate（仓库自带的 bin/mcgate.cmd，clone 下来就能用）。
+    # 脚本正文运行时在 %TEMP%，靠引导阶段设好的 MCADB_SELF_DIR 找到 mcadb.cmd 所在目录。
+    if (-not [string]::IsNullOrWhiteSpace($env:MCADB_SELF_DIR)) {
+        foreach ($name in @('mcgate.cmd', 'mcgate')) {
+            $cands += (Join-Path $env:MCADB_SELF_DIR $name)
+        }
+    }
     if (-not [string]::IsNullOrWhiteSpace($Override)) { $cands += $Override }
     if (-not [string]::IsNullOrWhiteSpace($env:MCGATE_CMD)) { $cands += $env:MCGATE_CMD }
     $cfg = Join-Path (Split-Path -Parent (Get-RegPath)) 'mcadb.json'

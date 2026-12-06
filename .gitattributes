@@ -3,3 +3,7 @@
 # are changed when only line endings change.
 src/generated/**/.cache/* text eol=lf
 src/generated/**/*.json text eol=lf
+
+# cmd 批处理一律用 CRLF 存/取：LF 的 .cmd 会让 cmd 按字节偏移错位，
+# 把 PowerShell 尾巴当批处理执行（报 "-Mcgate"/"m" is not recognized）。
+*.cmd text eol=crlf
