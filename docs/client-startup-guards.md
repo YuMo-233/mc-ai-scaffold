@@ -82,7 +82,7 @@ mcgate acquire --holder ai-client --kind visual --run-dir "<本客户端 run 目
 
 原版那个框上有三颗按钮，第二颗是 **"I know what I'm doing!"**（翻译键 `selectWorld.backupJoinSkipButton`），
 按下去等于告诉原版「我知道风险，跳过备份直接进」。它的回调在 NeoForge 里还会把
-`PrimaryLevelData` 的 `confirmedExperimentalWarning` 置真，`setTitle` 时写出
+`PrimaryLevelData` 的 `confirmedExperimentalWarning` 置真，`setTag` 时写出
 `confirmedExperimentalSettings=1`，所以**点一次以后就不再弹了**。
 
 两个 mixin（都注入 `init` 的 TAIL）：
