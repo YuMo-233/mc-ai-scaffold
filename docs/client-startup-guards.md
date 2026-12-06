@@ -190,3 +190,4 @@ mixin 注入这个界面 `init` 的 TAIL，标题对上 `accessibility.onboardin
 | 想确认护栏是放行了还是没跑 | 搜日志里的 `窗口坑位放行`；没这条就是被逃生开关关掉了（会有一条 WARN） |
 | 打开沙盘世界还停在确认框 | 搜 `MARK aiscaffold.auto_confirm`：没有就是配置关了或标题没对上；有但没有「自动按下」就是按钮没找到 |
 | 同样的世界第二次打开还弹 | 看 `level.dat` 里 `confirmedExperimentalSettings` 是不是 1 |
+| 明明有非原版维度的存档，却**根本不弹**确认框 | 十有八九是那个维度解码失败被 lenient codec 丢了（日志搜 `Failed to decode` / `Unknown registry key`）。维度数回落成原版 3 个 → `WorldDimensions.bake()` 判 `stable` → 不弹。要么把对应的 mod 装上，要么把该维度的 `type`/`generator` 换成原版可解码的形式、**只保留非原版 key**（照 `.tmp-tools/patch_sandbox_dim.py` 的思路写个一次性小脚本改 `level.dat`） |
