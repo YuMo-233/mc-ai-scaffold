@@ -723,3 +723,54 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
   - CHECK: `sh ./gradlew build`；`git diff --stat`；`head -c 3 bin/mcgate.ps1 bin/mcgate-selftest.ps1 | od -An -tx1`；PR 的 CI
   - EXPECT: `BUILD SUCCESSFUL`；diff 只出现 `bin/mcgate.ps1`、`bin/mcadb.cmd`、`bin/mcgate-selftest.ps1`、`README.md`、`GATES.md`、`REPORT-mcgate-no-multi-client.md`；两个 `.ps1` 前三字节 `ef bb bf`；CI 的 `build` 与 `windows-selftest` 两条全绿
   - CWD: .
+## 槽记录加固（G-S1 ~ G-S8，2026-12-07）
+
+背景：有人用 `mcgate acquire --holder X --kind visual --no-idle-check` 拿到一个没有 run 目录的 visual 槽（当时只打一条 WARNING），再用 `mcadb launch --no-gate --gate-holder X` 起客户端；槽里 `rundir=` 空、`clientpid=` 空，门既读不到活动戳也杀不到进程，idle 回收永远不触发，只能干等 deadline，deadline 到了也只删 `owner.txt` —— 窗口就成了没人管的幽灵。这一组把六个口子堵上：盲槽必须显式确认、`attach` 自己补 rundir、`mcadb` 的 attach 失败即停、`status` 暴露 UNATTACHED、`verify --strict`、`kind` 与槽目录名一致。分支 `YuMo/mcgate-slot-integrity`，工单原文见 `docs/mcgate-slot-integrity.md`。
+
+- [x] G-S1: 自检全过（含新增 N10~N17）
+  - CHECK: `powershell -NoProfile -ExecutionPolicy Bypass -File bin/mcgate-selftest.ps1`（仓库根）
+  - EXPECT: 退出码 0，最后一行 `mcgate selftest: OK 129/129 checks passed (23/23 test groups)`；全部用 `%TEMP%\mcgate-selftest-*` 假根，不碰真实门根
+  - 证据：旧 T1~T6b 与 N1~N9 一条没删（84 条），新增 N10~N17 共 45 条
+  - CWD: .
+
+- [x] G-S2: 盲槽要显式确认，不能只警告
+  - CHECK: 假根下依次跑 `mcgate acquire --holder t --kind visual --hold 5 --timeout 5`、再加 `--no-idle-check`、再加 `--no-idle-check --accept-blind-slot`
+  - EXPECT: 第一条退出码 1，输出 `ERROR: visual slots require --run-dir <worktree>/run (idle reclaim would be impossible); pass --no-idle-check --accept-blind-slot to override`，槽没建；第二条仍退出码 1，输出 `ERROR: a visual slot without --run-dir is a blind slot: ...`，槽没建；第三条退出码 0，`ACQUIRED ... blind=1 (no rundir: idle reclaim off, free this slot by hand)`，`owner.txt` 里 `blind=1`、`idlecheck=0`
+  - 证据：selftest N1 / N10 / N11
+  - CWD: .
+
+- [x] G-S3: `status` 把盲槽报成 UNATTACHED
+  - CHECK: 盲槽存在时跑 `mcgate status --kind visual` 与 `mcgate status --kind visual --json`
+  - EXPECT: 槽行多一行 `blind=1`，客户端那栏是 `client=UNATTACHED (rundir unknown; idle reclaim off)`；`--json` 里该槽 `"blind":true`、`"unattached":true`，并且顶层仍是 `{"ok":true,"root":...,"slots":[...]}` 结构
+  - 证据：selftest N11
+  - CWD: .
+
+- [x] G-S4: `attach --run-dir` 把 rundir 落盘
+  - CHECK: 盲槽上跑 `mcgate attach --holder t --kind visual --client-pid $PID --run-dir <临时 run 目录>`，再 `mcgate status --kind visual --json`
+  - EXPECT: 打印 `ATTACHED slot=visual-1 holder=t client=<pid> rundir=<该目录> (from --run-dir)`，`owner.txt` 的 `rundir=` 变成该目录，`status` 里 `"rundir"` 同步，`blind` 由 true 变 false
+  - 证据：selftest N12
+  - CWD: .
+
+- [x] G-S5: `attach` 不给 `--run-dir` 时从客户端命令行反查
+  - CHECK: 盲槽上先起一个命令行含 `net.minecraft.client.main.Main --gameDir <目标目录>` 的假客户端，再跑 `mcgate attach --holder t --kind visual --client-pid <该进程>`
+  - EXPECT: 打印 `rundir=... (probed from client command line)`，`owner.txt` 写入反查到的目录，`blind=0`；反查不到时打印 `rundir=unknown (probe failed)` 与 `WARN: slot holder=t has clientpid but no rundir; idle reclaim will stay off`
+  - 证据：selftest N13
+  - CWD: .
+
+- [x] G-S6: `mcadb launch --no-gate` 的 attach 失败要停客户端
+  - CHECK: 盲槽上跑 `mcadb launch --no-gate --gate-holder <该 holder> --project <临时目录> --port 25998`；再静态检查 `bin/mcadb.cmd` 里 attach 失败分支
+  - EXPECT: 第一条非 0 退出（strict verify 先拦下来：`ERROR: --no-gate refused: ...`），临时目录里不出现 `gradlew`/`mcadb-launch.log`；`bin/mcadb.cmd` 的 attach 失败分支含 `stopping the client this launch just started` 与 `exit 7`
+  - 证据：selftest N14
+  - CWD: .
+
+- [x] G-S7: `verify --strict` 与 `kind`/目录名一致性
+  - CHECK: 盲槽上跑 `mcgate verify --holder t --kind visual --strict` 与不加 `--strict` 的版本；再手改 `owner.txt` 的 `kind=headless` 后跑 `status`、`verify --strict`、`attach`
+  - EXPECT: strict 盲槽退出码 1 且输出含 `UNSAFE slot=visual-1` 与 `slot is blind`；非 strict 退出码 0 且输出 `OK slot=visual-1 ... (not strict: blind slot accepted)`；`kind` 不一致时 `status` 打 `KIND-MISMATCH(dir=visual recorded=headless)`、`verify --strict` 打 `UNSAFE`、`attach` 退出码 3 且输出含 `says kind=visual but owner.txt records kind=headless`
+  - 证据：selftest N15 / N16
+  - CWD: .
+
+- [x] G-S8: 同槽多客户端要全列出来
+  - CHECK: 两个命令行都含 `net.minecraft.client.main.Main`、`--gameDir` 指向同一目录的假客户端同时运行时跑 `mcgate status --kind visual` 与 `--json`
+  - EXPECT: 客户端那栏是 `client=MULTI(<pid1>,<pid2>) (alive)`（两个 pid 都在），`--json` 里同样含 `MULTI`
+  - 证据：selftest N17
+  - CWD: .

@@ -104,7 +104,7 @@ bin\mcgate.cmd release --holder my-test
 - **状态目录**：默认 `%LOCALAPPDATA%\mc-dev-gate`，换机器自动跟着用户目录走；设了环境变量 `MCGATE_ROOT` 就以它为准；老机器上已经有 `<用户目录>\.mc-dev-gate` 的继续沿用旧目录（兼容，不用搬家）。
 - **槽数可调**：窗口槽默认 1 个（`--visual-slots N`），无头槽默认 2 个（`--headless-slots N`），例如 `bin\mcgate.cmd status --visual-slots 2 --headless-slots 3`。
 - **和 `mcadb` 的配合**：`bin\mcadb.cmd launch` 会优先找**同目录**的 `mcgate.cmd`，所以只要用仓库里的 `mcadb`，坑位自动生效，不用配 `--gate` 或 `MCGATE_CMD`。查找优先级：同目录 → `--gate` → `MCGATE_CMD` → `%APPDATA%\aiscaffold\mcadb.json` 的 `gate` → `PATH`。
-- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑十五组断言（acquire/status/renew/release/空闲回收/坏 rundir，加「一次只留一个客户端」那组的 N1~N9），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑。
+- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑二十三个测试组、一百二十九条断言（acquire/status/renew/release/空闲回收/坏 rundir，加「一次只留一个客户端」那组的 N1~N9，加「槽记录加固」那组的 N10~N17），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑。
 
 ## 一次只能有一个客户端
 
@@ -125,7 +125,18 @@ bin\mcgate.cmd release --holder my-test
 
 4. **手动 `./gradlew runClient` 仍然是禁止的**。脚本拦不到直接敲 Gradle 的人，这条只能靠自觉：真要起客户端就走 `bin\mcadb.cmd launch`，它会拿槽、会记录 PID、会在 `stop` 时精确收尾。
 
-另外两条相关变化：`mcgate status` 现在把「客户端」和「测试 JVM」分开数——`mc clients running:` 只数 `net.minecraft.client.main.Main`，`mc test JVMs running:` 数 `-Dfml.modFolders` 的 GameTest / runData 服务端，不再把无头测试进程当成开着的窗口；visual 槽如果不带 `--run-dir`，`acquire` 直接报错（没有 run 目录就查不了空闲，也没法认回自己的窗口），非要这样得显式加 `--no-idle-check`，代价是只能靠 `--hold`/deadline 到期才能放开。
+另外几条相关变化：`mcgate status` 现在把「客户端」和「测试 JVM」分开数——`mc clients running:` 只数 `net.minecraft.client.main.Main`，`mc test JVMs running:` 数 `-Dfml.modFolders` 的 GameTest / runData 服务端，不再把无头测试进程当成开着的窗口；visual 槽如果不带 `--run-dir`，`acquire` 直接报错（没有 run 目录就查不了空闲，也没法认回自己的窗口），非要这样得显式加 `--no-idle-check --accept-blind-slot`，代价是只能靠 `--hold`/deadline 到期才能放开。
+
+## 槽记录加固（盲槽、attach、status、verify）
+
+2026-12-07 补的一组：有人能用「只 WARNING」的路拿到一个没有 run 目录的 visual 槽，再用 `mcadb launch --no-gate` 起客户端，于是槽里 `rundir=` 空、`clientpid=` 空，门既读不到活动戳也杀不到进程，idle 回收永远不触发，只能干等 deadline —— 窗口就成了没人管的幽灵。这一组把六个口子堵上：
+
+- **盲槽要显式确认**。visual 槽不给 `--run-dir` 时，`acquire` 不再「只警告就发槽」，而是直接 `exit 1`；真要一个盲槽，必须自己加 `--no-idle-check --accept-blind-slot`，`owner.txt` 里会记 `blind=1`，`ACQUIRED` 行也会追加 `blind=1 (no rundir: idle reclaim off, free this slot by hand)`。盲槽不参与 idle 回收，只能人工 `release`。
+- **`attach` 自己补 rundir**。`mcgate attach --holder X --client-pid <pid> [--run-dir <dir>]`：给了 `--run-dir` 就直接落盘；没给就从客户端命令行反查 `--gameDir`（退而求其次 `--assetsDir`、`-Dfml.gameDir`），反查成功写回真实目录并打印 `(probed from client command line)`；反查失败写 `rundir=unknown` 并 `WARN: slot holder=X has clientpid but no rundir; idle reclaim will stay off`。
+- **`mcadb` 的 attach 失败即停**。`mcadb launch` 起完客户端发现 `mcgate attach` 不成功，不再只 warn 了事，而是把刚起的客户端 `Stop-Process` 掉再 `exit 7` —— 宁可这次启动失败，也不留一个没人认领的窗口。`mcadb` 传给 gate 的 verify 也升级成 `--strict`。
+- **`status` 暴露 UNATTACHED**。clientpid 空、进程已死、或 rundir 空的槽，客户端那一栏显示 `client=UNATTACHED (rundir unknown; idle reclaim off)`；同一个槽匹配到多个客户端时显示 `client=MULTI(pid1,pid2) (alive)`，不再只报第一个。`mcgate status --json` 的每个槽同步带 `blind` / `unattached` / `kindMismatch` / `clientpid` / `rundir` 字段。
+- **`verify --strict`**。`mcgate verify --holder X --kind visual --strict` 对盲槽（和 `kind` 与槽目录名不一致的槽）返回 `UNSAFE ...` 并 `exit 1`；不加 `--strict` 时仍返回 `OK ... (not strict: blind slot accepted)` 并 `exit 0`，保持旧脚本兼容。`mcadb` 内部一律走 strict。
+- **`kind` 与槽目录名要一致**。`owner.txt` 里写的 `kind` 必须和槽目录前缀（`visual-*` / `headless-*`）对得上，`attach` 发现不一致会 `exit 3` 并打印 `slot dir visual-1 says kind=... but owner.txt records kind=...`；`status` 也会打 `KIND-MISMATCH(dir=visual recorded=headless)`。这样 `--kind visual` 不可能悄悄落进 `headless-*` 槽（或反过来）。
 
 ## 许可证
 
