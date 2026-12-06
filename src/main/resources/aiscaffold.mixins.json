@@ -7,7 +7,10 @@
   "client": [
     "MouseHandlerMixin",
     "AbstractContainerScreenMixin",
-    "GuiGraphicsTooltipMixin"
+    "GuiGraphicsTooltipMixin",
+    "BackupConfirmScreenMixin",
+    "ConfirmExperimentalFeaturesScreenMixin",
+    "AccessibilityOnboardingScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 1
