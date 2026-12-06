@@ -516,18 +516,23 @@ function Invoke-GateRelease([string]$Holder, [string]$GateOverride) {
 }
 
 function Invoke-GateVerify([string]$GatePath, [string]$Holder) {
-    # 只读：问槽到底是不是这个 holder 拿着（mcgate verify，0=是 1=不是）
+    # 只读：问槽到底是不是这个 holder 拿着（mcgate verify，0=是 1=不是）。
+    # 2026-12-07: --strict 让「持了槽但没有 clientpid/rundir 的盲槽」也算不安全，
+    # 盲槽既看不见客户端也做不了空闲回收，正是「窗口开着没人管」的来源。
     if ([string]::IsNullOrWhiteSpace($GatePath)) { return $null }
     if ([string]::IsNullOrWhiteSpace($Holder)) { return $null }
-    return Invoke-Mcgate $GatePath @('verify', '--holder', $Holder, '--kind', 'visual')
+    return Invoke-Mcgate $GatePath @('verify', '--holder', $Holder, '--kind', 'visual', '--strict')
 }
 
-function Invoke-GateAttach([string]$GatePath, [string]$Holder, [int]$ClientPid) {
-    # 把真实客户端 PID 写进槽，回收时门才知道该杀哪个进程
+function Invoke-GateAttach([string]$GatePath, [string]$Holder, [int]$ClientPid, [string]$RunDir = '') {
+    # 把真实客户端 PID 写进槽，回收时门才知道该杀哪个进程；顺手写进 --run-dir
+    # （mcgate 也会从客户端命令行反查，这里给出已知值更可靠）。
     if ([string]::IsNullOrWhiteSpace($GatePath)) { return $null }
     if ([string]::IsNullOrWhiteSpace($Holder)) { return $null }
     if ($ClientPid -le 0) { return $null }
-    return Invoke-Mcgate $GatePath @('attach', '--holder', $Holder, '--client-pid', [string]$ClientPid, '--kind', 'visual')
+    $a = @('attach', '--holder', $Holder, '--client-pid', [string]$ClientPid, '--kind', 'visual')
+    if (-not [string]::IsNullOrWhiteSpace($RunDir)) { $a += @('--run-dir', $RunDir) }
+    return Invoke-Mcgate $GatePath $a
 }
 
 # Windows 路径比较：斜杠统一成反斜杠、去尾部反斜杠、去引号，再 -ieq。
@@ -710,6 +715,41 @@ function Invoke-Launch([string[]]$Arguments) {
         Set-ConfigPort $configPath $opt.Port
     }
 
+    # ---- 4.5) options.txt: 补 onboardAccessibility:false -------------------
+    # 原版首次启动的辅助功能引导（AccessibilityOnboardingScreen，标题 Welcome to
+    # Minecraft!）只要 options.txt 里没有 onboardAccessibility:false 就会排在主菜单之前，
+    # 不点 Continue 就一直挡着，无人值守的客户端等于死在门口。Java 侧本来还有一道自动按
+    # （client.autoDismissBlockingScreens），这里再兜一层：launch 前直接把这个键写成 false，
+    # 即使 Java 侧开关被关掉，走 mcadb 的客户端也不会被卡。
+    try {
+        if (-not [IO.Directory]::Exists($runDir)) { [IO.Directory]::CreateDirectory($runDir) | Out-Null }
+        $optionsPath = Join-Path $runDir 'options.txt'
+        $onboardLine = 'onboardAccessibility:false'
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        if (-not (Test-Path -LiteralPath $optionsPath)) {
+            [IO.File]::WriteAllText($optionsPath, $onboardLine + "`r`n", $utf8NoBom)
+            Write-Host ('options.txt: 新建 ' + $optionsPath + '，写入 ' + $onboardLine)
+        } else {
+            $lines = @([IO.File]::ReadAllLines($optionsPath))
+            $idx = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match '^\s*onboardAccessibility\s*:') { $idx = $i; break }
+            }
+            if ($idx -lt 0) {
+                $sep = if ($lines.Count -gt 0) { "`r`n" } else { '' }
+                [IO.File]::AppendAllText($optionsPath, $sep + $onboardLine + "`r`n", $utf8NoBom)
+                Write-Host ('options.txt: 补写 ' + $onboardLine)
+            } elseif ($lines[$idx].Trim() -ne $onboardLine) {
+                $lines[$idx] = $onboardLine
+                $sw = New-Object System.IO.StreamWriter($optionsPath, $false, $utf8NoBom)
+                try { $sw.Write([string]::Join("`r`n", $lines) + "`r`n") } finally { $sw.Close() }
+                Write-Host ('options.txt: 修正 ' + $onboardLine)
+            }
+        }
+    } catch {
+        Err ('warn: 补 options.txt 的 onboardAccessibility:false 失败: ' + $_.Exception.Message)
+    }
+
     $holder = 'mcadb:' + (Split-Path -Leaf $project)
     $gateAcquired = $false
     # $gatePath 在 2.5) 里可能已经找到了（--no-gate --gate-holder 那条路），这里不能清空
@@ -793,11 +833,18 @@ function Invoke-Launch([string[]]$Arguments) {
         if ($gateAcquired) { $attachHolder = $holder }
         elseif ($gateVerified) { $attachHolder = $opt.GateHolder }
         if ($attachHolder -and $gatePath) {
-            $ar = Invoke-GateAttach $gatePath $attachHolder $clientPid
+            $ar = Invoke-GateAttach $gatePath $attachHolder $clientPid $runDir
             if ($null -eq $ar -or $ar.Code -ne 0) {
                 $why = 'no mcgate'
                 if ($null -ne $ar) { $why = 'exit ' + $ar.Code + ': ' + ($ar.Text -replace "`r?`n", ' | ') }
-                Err ('warn: mcgate attach failed: ' + $why)
+                # 客户端已经起来了但门不认识它：这就是 2026-12-06 那个幽灵窗口的来源。
+                # 以前只 warn 了事，于是窗口开着没人管。现在必须把刚起好的客户端停掉再退出，
+                # 只停自己这一个 PID，绝不碰别人的。
+                Err ('ERROR: mcgate attach failed (' + $why + ') -- stopping the client this launch just started (pid ' + $clientPid + ') instead of leaving a window nobody owns')
+                if (Test-ProcessAlive $clientPid) {
+                    try { Stop-Process -Id $clientPid -Force -ErrorAction Stop } catch { }
+                }
+                exit 7
             }
         }
 

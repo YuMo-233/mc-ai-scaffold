@@ -111,9 +111,10 @@ function Check([string]$What, [bool]$Ok, [string]$Expect, $Res) {
 function Acquire([string]$Holder, [int]$Hold, [string]$RunDir = "", [string]$Kind = "visual", [int]$Timeout = 10) {
   $a = @("acquire", "--holder", $Holder, "--kind", $Kind, "--hold", ([string]$Hold), "--timeout", ([string]$Timeout))
   if ($RunDir) { $a += @("--run-dir", $RunDir) }
-  # A visual slot without --run-dir is refused now (N1). The T-groups below check slot /
-  # holder / renew / reclaim semantics, not that rule, so they opt out explicitly.
-  elseif ($Kind -eq "visual") { $a += "--no-idle-check" }
+  # A visual slot without --run-dir is refused now (N1), and a blind slot needs an explicit
+  # --accept-blind-slot (N10). The T-groups below check slot / holder / renew / reclaim
+  # semantics, not that rule, so they opt out explicitly.
+  elseif ($Kind -eq "visual") { $a += @("--no-idle-check", "--accept-blind-slot") }
   return Invoke-Gate -GateArgs $a
 }
 
@@ -310,13 +311,14 @@ Check "error asks for --run-dir" ($acq.Text -match "require --run-dir") "ERROR: 
 Check "no slot was created" (-not (Test-Path -LiteralPath (Join-Path (Join-Path $root "visual-1") "owner.txt"))) "visual-1/owner.txt absent" $acq
 End-Test
 
-# ---- N2: --no-idle-check is the documented escape hatch -------------------
-Begin-Test "N2" "--no-idle-check lets a visual slot be created without a run dir"
-$acq = Invoke-Gate -GateArgs @("acquire", "--holder", "n2", "--kind", "visual", "--hold", "5", "--timeout", "5", "--no-idle-check")
-Check "--no-idle-check acquires" (($acq.Code -eq 0) -and ($acq.Text -match "ACQUIRED slot=visual-1")) "exit 0 and ACQUIRED slot=visual-1" $acq
+# ---- N2: the documented escape hatch still exists, but now needs a confirmation --
+Begin-Test "N2" "--no-idle-check + --accept-blind-slot still creates a visual slot without a run dir"
+$root = New-TestRoot "n2"
+$acq = Invoke-Gate -GateArgs @("acquire", "--holder", "n2", "--kind", "visual", "--hold", "5", "--timeout", "5", "--no-idle-check", "--accept-blind-slot")
+Check "--no-idle-check --accept-blind-slot acquires" (($acq.Code -eq 0) -and ($acq.Text -match "ACQUIRED slot=visual-1")) "exit 0 and ACQUIRED slot=visual-1" $acq
 Check "slot exists" (Test-Path -LiteralPath (Join-Path (Join-Path $root "visual-1") "owner.txt")) "visual-1/owner.txt present" $acq
 Check "record marks idlecheck=0" ((Get-OwnerField $root "visual-1" "idlecheck") -eq "0") "idlecheck=0" $acq
-Check "warns about the missing idle reclaim" ($acq.Text -match "slot created without idle reclaim") "WARNING: slot created without idle reclaim" $acq
+Check "record marks blind=1" ((Get-OwnerField $root "visual-1" "blind") -eq "1") "blind=1" $acq
 $rel = Invoke-Gate -GateArgs @("release", "--holder", "n2", "--kind", "visual")
 Check "release ok" (($rel.Code -eq 0) -and ($rel.Text -match "RELEASED slot=visual-1")) "RELEASED slot=visual-1" $rel
 End-Test
@@ -464,6 +466,164 @@ try {
   Stop-FakeProcess $fakeTest
   Stop-FakeProcess $fakeClient
 }
+End-Test
+
+# ---- N10: a visual slot without --run-dir must be asked for explicitly ----
+Begin-Test "N10" "acquire --kind visual --no-idle-check without --accept-blind-slot exits 1"
+$root = New-TestRoot "n10"
+$acq = Invoke-Gate -GateArgs @("acquire", "--holder", "n10", "--kind", "visual", "--hold", "5", "--timeout", "5", "--no-idle-check")
+Check "no-idle-check alone exits 1" ($acq.Code -eq 1) "exit 1" $acq
+Check "error names the blind slot" ($acq.Text -match "blind slot") "ERROR: a visual slot without --run-dir is a blind slot ..." $acq
+Check "error offers --accept-blind-slot" ($acq.Text -match "accept-blind-slot") "... pass --accept-blind-slot ..." $acq
+Check "no slot was created" (-not (Test-Path -LiteralPath (Join-Path (Join-Path $root "visual-1") "owner.txt"))) "visual-1/owner.txt absent" $acq
+End-Test
+
+# ---- N11: a confirmed blind slot reports itself as UNATTACHED ------------
+Begin-Test "N11" "a blind slot is marked blind=1 and shown as client=UNATTACHED (idle reclaim off)"
+$root = New-TestRoot "n11"
+$acq = Invoke-Gate -GateArgs @("acquire", "--holder", "n11", "--kind", "visual", "--hold", "5", "--timeout", "5", "--no-idle-check", "--accept-blind-slot")
+Check "blind slot acquires" (($acq.Code -eq 0) -and ($acq.Text -match "ACQUIRED slot=visual-1")) "exit 0 and ACQUIRED slot=visual-1" $acq
+Check "ACQUIRED line warns it is blind" ($acq.Text -match "blind=1") "... blind=1 (no rundir: idle reclaim off, free this slot by hand)" $acq
+Check "owner.txt records blind=1" ((Get-OwnerField $root "visual-1" "blind") -eq "1") "blind=1" $acq
+Check "owner.txt records idlecheck=0" ((Get-OwnerField $root "visual-1" "idlecheck") -eq "0") "idlecheck=0" $acq
+$st = Invoke-Gate -GateArgs @("status", "--kind", "visual")
+Check "status prints blind=1" ($st.Text -match "blind=1") "  blind=1" $st
+Check "status calls the client UNATTACHED" ($st.Text -match "client=UNATTACHED \(rundir unknown; idle reclaim off\)") "client=UNATTACHED (rundir unknown; idle reclaim off)" $st
+$js = Invoke-Gate -GateArgs @("status", "--kind", "visual", "--json")
+Check "status --json marks blind" ($js.Text -match '"blind":true') '"blind":true' $js
+Check "status --json marks unattached" ($js.Text -match '"unattached":true') '"unattached":true' $js
+$rel = Invoke-Gate -GateArgs @("release", "--holder", "n11", "--kind", "visual")
+Check "release ok" (($rel.Code -eq 0) -and ($rel.Text -match "RELEASED slot=visual-1")) "RELEASED slot=visual-1" $rel
+End-Test
+
+# ---- N12: attach --run-dir records the run dir it was given --------------
+Begin-Test "N12" "attach --run-dir writes that run dir into the slot"
+$root = New-TestRoot "n12"
+$runA = Join-Path $script:Base "client-run-n12a"
+$runB = Join-Path $script:Base "client-run-n12b"
+New-Item -ItemType Directory -Path $runA -Force | Out-Null
+New-Item -ItemType Directory -Path $runB -Force | Out-Null
+$acq = Acquire "n12" 5 $runA
+Check "acquire exit 0" ($acq.Code -eq 0) "exit 0" $acq
+$at = Invoke-Gate -GateArgs @("attach", "--holder", "n12", "--client-pid", ([string]$PID), "--run-dir", $runB, "--kind", "visual")
+Check "attach exit 0" (($at.Code -eq 0) -and ($at.Text -match "ATTACHED slot=visual-1")) "exit 0 and ATTACHED slot=visual-1" $at
+Check "attach says where the run dir came from" ($at.Text -match "from --run-dir") "  rundir=... (from --run-dir)" $at
+Check "owner.txt takes the given run dir" ((Get-OwnerField $root "visual-1" "rundir") -ieq $runB) ("rundir=" + $runB) $at
+$js = Invoke-Gate -GateArgs @("status", "--kind", "visual", "--json")
+Check "status --json shows that run dir" ($js.Text -match "client-run-n12b") ("rundir ~ ...\\client-run-n12b") $js
+$rel = Invoke-Gate -GateArgs @("release", "--holder", "n12", "--kind", "visual", "--force")
+Check "release --force ok" ($rel.Code -eq 0) "exit 0" $rel
+End-Test
+
+# ---- N13: attach without --run-dir probes the client's own command line ---
+Begin-Test "N13" "attach without --run-dir reads --gameDir back from the client process"
+$root = New-TestRoot "n13"
+$runDir = Join-Path $script:Base "client-run-n13"
+New-Item -ItemType Directory -Path $runDir -Force | Out-Null
+$acq = Acquire "n13" 30
+Check "blind slot acquired for the probe" ($acq.Code -eq 0) "exit 0" $acq
+$fake = $null
+try {
+  $fake = New-FakeJava ("net.minecraft.client.main.Main --gameDir " + $runDir)
+  Start-Sleep -Milliseconds 900
+  $at = Invoke-Gate -GateArgs @("attach", "--holder", "n13", "--client-pid", ([string]$fake.Id), "--kind", "visual")
+  Check "attach exit 0" ($at.Code -eq 0) "exit 0" $at
+  Check "attach says it probed the process" ($at.Text -match "probed from client command line") "  rundir=... (probed from client command line)" $at
+  Check "owner.txt gets the probed run dir" ((Get-OwnerField $root "visual-1" "rundir") -ieq $runDir) ("rundir=" + $runDir) $at
+  Check "the slot stops being blind" ((Get-OwnerField $root "visual-1" "blind") -eq "0") "blind=0" $at
+} finally { Stop-FakeProcess $fake }
+$rel = Invoke-Gate -GateArgs @("release", "--holder", "n13", "--kind", "visual", "--force")
+Check "release --force ok" ($rel.Code -eq 0) "exit 0" $rel
+End-Test
+
+# ---- N14: mcadb never launches a client it cannot verify/attach ----------
+Begin-Test "N14" "mcadb --no-gate refuses a blind slot (verify --strict) and never starts a client"
+$root = New-TestRoot "n14"
+$mcadb = Join-Path $PSScriptRoot "mcadb.cmd"
+$project = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$acq = Invoke-Gate -GateArgs @("acquire", "--holder", "n14", "--kind", "visual", "--hold", "5", "--timeout", "5", "--no-idle-check", "--accept-blind-slot")
+Check "blind slot acquired" ($acq.Code -eq 0) "exit 0" $acq
+if (Test-Path -LiteralPath $mcadb) {
+  # mcadb 会把拒绝原因写到 stderr；本脚本是 $ErrorActionPreference=Stop，原生命令的 stderr
+  # 会被当成 NativeCommandError 抛出，所以这一段单独放开。
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $launch = & cmd /c ('"' + $mcadb + '" launch --project "' + $project + '" --no-gate --gate-holder n14 --port 25998') 2>&1
+    $code = $LASTEXITCODE
+  } finally { $ErrorActionPreference = $prevEap }
+  $text = ($launch | Out-String)
+  $res = [pscustomobject]@{ Code = $code; Text = $text }
+  Check "mcadb exits non-zero" ($code -ne 0) "exit 6" $res
+  Check "mcadb says it refused" ($text -match "--no-gate refused") "ERROR: --no-gate refused: holder n14 does not own the visual slot ..." $res
+  Check "mcadb says why (blind/UNSAFE)" ($text -match "blind") "UNSAFE slot=visual-1 ... (blind slot)" $res
+} else {
+  Check "mcadb.cmd exists" $false "bin/mcadb.cmd" ([pscustomobject]@{ Code = -1; Text = "not found" })
+}
+$body = ""
+try { $body = [IO.File]::ReadAllText($mcadb) } catch { }
+Check "mcadb has the stop-the-client branch" (($body -match "stopping the client this launch just started") -and ($body -match "exit 7")) "Stop-Process -Id <clientPid> ...; exit 7" ([pscustomobject]@{ Code = 0; Text = "" })
+$rel = Invoke-Gate -GateArgs @("release", "--holder", "n14", "--kind", "visual")
+Check "release ok" ($rel.Code -eq 0) "exit 0" $rel
+End-Test
+
+# ---- N15: verify --strict is the one that calls a blind slot unsafe ------
+Begin-Test "N15" "verify --strict exits non-zero on a blind slot; plain verify still says OK"
+$root = New-TestRoot "n15"
+$acq = Acquire "n15" 5
+Check "blind slot acquired" ($acq.Code -eq 0) "exit 0" $acq
+$v = Invoke-Gate -GateArgs @("verify", "--holder", "n15", "--kind", "visual", "--strict")
+Check "strict verify exits non-zero" ($v.Code -ne 0) "exit 1" $v
+Check "strict verify says UNSAFE" ($v.Text -match "UNSAFE slot=visual-1") "UNSAFE slot=visual-1 holder=n15 ..." $v
+Check "strict verify explains the blind slot" ($v.Text -match "slot is blind") "slot is blind: no clientpid/rundir, idle reclaim off" $v
+$v2 = Invoke-Gate -GateArgs @("verify", "--holder", "n15", "--kind", "visual")
+Check "plain verify still exits 0" (($v2.Code -eq 0) -and ($v2.Text -match "OK slot=visual-1")) "OK slot=visual-1 holder=n15 (not strict: blind slot accepted)" $v2
+$rel = Invoke-Gate -GateArgs @("release", "--holder", "n15", "--kind", "visual")
+Check "release ok" ($rel.Code -eq 0) "exit 0" $rel
+End-Test
+
+# ---- N16: a slot whose directory name disagrees with owner.txt is flagged --
+Begin-Test "N16" "kind recorded in owner.txt must match the slot directory prefix"
+$root = New-TestRoot "n16"
+$dir = Join-Path $root "visual-1"
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+Set-Content -Path (Join-Path $dir "owner.txt") -Encoding UTF8 -Value @(
+  "holder=n16", "kind=headless", "pid=0", "start=2026-12-07T00:00:00.0000000Z",
+  "deadline=2099-01-01T00:00:00.0000000Z", "rundir=", "clientpid=", "idlecheck=0")
+$st = Invoke-Gate -GateArgs @("status", "--kind", "visual")
+Check "status flags the mismatch" ($st.Text -match "KIND-MISMATCH\(dir=visual recorded=headless\)") "  KIND-MISMATCH(dir=visual recorded=headless)" $st
+$js = Invoke-Gate -GateArgs @("status", "--kind", "visual", "--json")
+Check "status --json flags the mismatch" ($js.Text -match '"kindMismatch":true') '"kindMismatch":true' $js
+$v = Invoke-Gate -GateArgs @("verify", "--holder", "n16", "--kind", "visual", "--strict")
+Check "strict verify calls it UNSAFE" (($v.Code -ne 0) -and ($v.Text -match "UNSAFE slot=visual-1")) "exit 1 and UNSAFE slot=visual-1 : dir kind=visual != recorded kind=headless" $v
+$at = Invoke-Gate -GateArgs @("attach", "--holder", "n16", "--client-pid", ([string]$PID), "--kind", "visual")
+Check "attach refuses the mismatch" (($at.Code -eq 3) -and ($at.Text -match "says kind=visual but owner.txt records kind=headless")) "exit 3 and both kind names spelled out" $at
+Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+End-Test
+
+# ---- N17: two windows in one slot are reported, not hidden ---------------
+Begin-Test "N17" "status lists every client of a slot (MULTI) instead of only the first"
+$root = New-TestRoot "n17"
+$runDir = Join-Path $script:Base "client-run-n17"
+New-Item -ItemType Directory -Path $runDir -Force | Out-Null
+$acq = Acquire "n17" 30 $runDir
+Check "acquire exit 0" ($acq.Code -eq 0) "exit 0" $acq
+$f1 = $null
+$f2 = $null
+try {
+  $f1 = New-FakeJava ("net.minecraft.client.main.Main --gameDir " + $runDir)
+  $f2 = New-FakeJava ("net.minecraft.client.main.Main --gameDir " + $runDir)
+  Start-Sleep -Milliseconds 900
+  $st = Invoke-Gate -GateArgs @("status", "--kind", "visual")
+  Check "status prints MULTI with both pids" ($st.Text -match ("client=MULTI\(" + $f1.Id + "," + $f2.Id + "\)")) ("client=MULTI(" + $f1.Id + "," + $f2.Id + ") (alive)") $st
+  $js = Invoke-Gate -GateArgs @("status", "--kind", "visual", "--json")
+  Check "status --json carries the MULTI text" ($js.Text -match "MULTI") '"client":"MULTI(..,..) (alive)"' $js
+} finally {
+  Stop-FakeProcess $f1
+  Stop-FakeProcess $f2
+}
+$rel = Invoke-Gate -GateArgs @("release", "--holder", "n17", "--kind", "visual", "--force")
+Check "release --force ok" ($rel.Code -eq 0) "exit 0" $rel
 End-Test
 
 Write-Host ""

@@ -26,6 +26,10 @@ public final class ScaffoldConfig {
     public static final ModConfigSpec.IntValue SCHEDULER_MAX_TASKS;
     public static final ModConfigSpec.BooleanValue CLIENT_FORCE_NO_PAUSE;
     public static final ModConfigSpec.BooleanValue CLIENT_SOUND_ENABLED;
+    public static final ModConfigSpec.BooleanValue CLIENT_GATE_GUARD;
+    public static final ModConfigSpec.ConfigValue<String> CLIENT_GATE_ROOT;
+    public static final ModConfigSpec.BooleanValue CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD;
+    public static final ModConfigSpec.BooleanValue CLIENT_AUTO_DISMISS_BLOCKING_SCREENS;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder()
@@ -63,6 +67,31 @@ public final class ScaffoldConfig {
         CLIENT_SOUND_ENABLED = builder
                 .comment("接管按钮的悬停 / 点击 / 状态切换提示音。关掉后一处都不播（调试静音用）。")
                 .define("soundEnabled", true);
+        CLIENT_GATE_GUARD = builder
+                .comment("【启动护栏】启动时自检 mcgate 窗口坑位，占不到就拒绝进游戏。",
+                        "背景：同机只许一个客户端，visual 槽（visual-1）只有一个。",
+                        "绕过 mcadb 直接 gradlew runClient 会完全不经过闸门，于是同机出现第二个客户端。",
+                        "打开后：读 <gateRoot>/visual-1/owner.txt，没有/kind 不是 visual/rundir 对不上/deadline 过期 → 拒绝启动。",
+                        "关掉（false）后正常进游戏，只打一条 WARN。本机自己开发客户端时请关掉。",
+                        "也可以用 JVM 参数 -Daiscaffold.gateGuard=off 临时关掉。")
+                .define("gateGuard", true);
+        CLIENT_GATE_ROOT = builder
+                .comment("mcgate 的根目录（里面有 visual-1/owner.txt）。",
+                        "留空 = 按 -Dmcgate.root → 环境变量 MCGATE_ROOT → C:\\Users\\Administrator\\.mc-dev-gate → %LOCALAPPDATA%\\mc-dev-gate 的顺序探测。")
+                .define("gateRoot", "");
+        CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD = builder
+                .comment("【无人值守】自动确认原版「实验性存档」弹窗（Worlds using Experimental Settings are not supported）。",
+                        "我们注册了 worldbox:sandbox 维度，存档 level.dat 里 WasModded=1、confirmedExperimentalSettings=0，",
+                        "原版每次打开这种世界都弹一次确认框，没人点就永远卡在选世界界面。",
+                        "打开后：自动按「I know what I'm doing!」（selectWorld.backupJoinSkipButton），并让 MC 把",
+                        "confirmedExperimentalSettings 写成 1（下次打开就不再弹了）。")
+                .define("autoConfirmExperimentalWorld", true);
+        CLIENT_AUTO_DISMISS_BLOCKING_SCREENS = builder
+                .comment("【无人值守】自动按掉其他「一次性、会挡住启动」的原版界面（目前是首次启动的辅助功能引导）。",
+                        "目标：AccessibilityOnboardingScreen（Welcome to Minecraft! / Narrator / Continue），",
+                        "以及同类的、只在首次或有条件出现一次、不点就没法往下走的界面。",
+                        "打开后：这些界面 init 完自动按一次「继续」，等价于人手点一次；关掉后保持原样等人点。")
+                .define("autoDismissBlockingScreens", true);
         builder.pop();
 
         SPEC = builder.build();
@@ -74,10 +103,13 @@ public final class ScaffoldConfig {
 
     /** 一份不可变配置快照。 */
     public record Snapshot(boolean httpEnabled, int httpPort, String httpToken, int schedulerMaxTasks,
-                           boolean clientForceNoPause, boolean clientSoundEnabled) {
+                           boolean clientForceNoPause, boolean clientSoundEnabled,
+                           boolean clientGateGuard, String clientGateRoot,
+                           boolean clientAutoConfirmExperimentalWorld,
+                           boolean clientAutoDismissBlockingScreens) {
     }
 
-    private static final Snapshot DEFAULT = new Snapshot(true, 25599, "", 1000, true, true);
+    private static final Snapshot DEFAULT = new Snapshot(true, 25599, "", 1000, true, true, true, "", true, true);
 
     private static volatile Snapshot snapshot = DEFAULT;
 
@@ -95,7 +127,11 @@ public final class ScaffoldConfig {
                     HTTP_TOKEN.get() == null ? "" : HTTP_TOKEN.get().trim(),
                     SCHEDULER_MAX_TASKS.get(),
                     CLIENT_FORCE_NO_PAUSE.get(),
-                    CLIENT_SOUND_ENABLED.get()
+                    CLIENT_SOUND_ENABLED.get(),
+                    CLIENT_GATE_GUARD.get(),
+                    CLIENT_GATE_ROOT.get() == null ? "" : CLIENT_GATE_ROOT.get().trim(),
+                    CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD.get(),
+                    CLIENT_AUTO_DISMISS_BLOCKING_SCREENS.get()
             );
         } catch (RuntimeException e) {
             // 配置还没加载 / 值未初始化时保持默认值，不能让游戏崩
