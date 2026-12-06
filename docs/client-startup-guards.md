@@ -108,6 +108,10 @@ mcgate acquire --holder ai-client --kind visual --run-dir "<本客户端 run 目
 - `src/main/java/com/yumo233/aiscaffold/mixin/BackupConfirmScreenMixin.java`
 - `src/main/java/com/yumo233/aiscaffold/mixin/ConfirmExperimentalFeaturesScreenMixin.java`
 
+真机效果（确认框被自动按掉、直接落在世界里）：
+
+![自动确认后进世界](screenshots/c6-experimental-world.png)
+
 ---
 
 ## 三、首次启动的辅助功能引导（`autoDismissBlockingScreens`）
