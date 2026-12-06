@@ -36,7 +36,7 @@ import java.util.TreeMap;
  * <h3>为什么标题界面也能用</h3>
  * 这两个函数在客户端注册成 {@link Scope#CLIENT}、专用服务器注册成 {@link Scope#SERVER}，
  * 不要求世界加载。特别地：<b>绝不</b>去碰 {@code Minecraft.getSingleplayerServer()}
- * （标题界面上它是 null，v1 就是栽在这上面 NPE 的，见 REPORT.md 第七节）。
+ * （标题界面上它是 null，v1 就是栽在这上面 NPE 的，见 docs/reports/v1-implementation.md 第七节）。
  */
 public final class DiscoveryFunctions {
 

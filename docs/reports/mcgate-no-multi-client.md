@@ -3,7 +3,7 @@
 - 分支：`YuMo/mcgate-no-multi-client` → `main`
 - PR：https://github.com/YuMo-233/mc-ai-scaffold/pull/5（工作树本地分支是 `YuMo-233/no-multi-client`，推的是同一个 commit）
 - 工作树分支（同一份 commit）：`YuMo-233/no-multi-client`
-- 改动文件：`bin/mcgate.ps1`、`bin/mcadb.cmd`、`bin/mcgate-selftest.ps1`、`README.md`、`GATES.md`、`REPORT-mcgate-no-multi-client.md`
+- 改动文件：`bin/mcgate.ps1`、`bin/mcadb.cmd`、`bin/mcgate-selftest.ps1`、`README.md`、`GATES.md`、`docs/reports/mcgate-no-multi-client.md`
 - 日期：2026-12-06
 - 全程没有启动 Minecraft 客户端，没有对真实门根 `C:\Users\Administrator\.mc-dev-gate` 跑 `acquire`/`release`/`attach`/`status`（`status` 会触发回收），也没有碰机器上正在跑的客户端进程。
 
@@ -199,7 +199,7 @@ $ git diff --stat
  5 files changed, 715 insertions(+), 51 deletions(-)
 ```
 
-`git status` 另有新增的 `REPORT-mcgate-no-multi-client.md`。白名单之外没有其它文件被改（`src/main/java/**`、`build.gradle`、`gradle.properties` 均未动）。
+`git status` 另有新增的 `docs/reports/mcgate-no-multi-client.md`。白名单之外没有其它文件被改（`src/main/java/**`、`build.gradle`、`gradle.properties` 均未动）。
 
 BOM 检查：
 

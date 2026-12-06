@@ -3,7 +3,7 @@
 分支 `YuMo-233/mcgate-vendored`。改动文件：`bin/mcgate.ps1`、`bin/mcgate.cmd`（从验证机原样搬入，只改三处）、
 `bin/mcgate-selftest.ps1`（新增）、`bin/mcadb.cmd`（`Find-Mcgate` 优先级）、`.gitignore`（bin 例外）、
 `.gitattributes`（`*.cmd text eol=crlf`）、`GATES.md`（新增 V 组）、`README.md`（新增「坑位（机器级窗口锁）」）、
-`REPORT-mcgate-vendored.md`（本文件）、`.github/workflows/build.yml`（新增 `windows-selftest` job）。
+`docs/reports/mcgate-vendored.md`（本文件）、`.github/workflows/build.yml`（新增 `windows-selftest` job）。
 **没有动任何 Java 代码**，也没动验证机上 `C:/Users/Administrator/.orca/bots/bot/bin/` 里的那份 `mcgate.*`。
 
 ## 一、为什么 vendored

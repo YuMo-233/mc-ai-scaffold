@@ -1,7 +1,7 @@
 # 开发者性能模组档（REPORT-perfmods）
 
 把 yumoai 已经踩通的「开发环境默认带性能模组」搬到 AI Scaffold（`aiscaffold`）。
-做法、坑、门禁全部照抄 yumoai 的 `REPORT-perfmods.md`；本文件只写**这个仓库不一样的地方**和**实测数字**。
+做法、坑、门禁全部照抄 yumoai 的 `docs/reports/perf-mods.md`；本文件只写**这个仓库不一样的地方**和**实测数字**。
 
 ## 一句话
 
