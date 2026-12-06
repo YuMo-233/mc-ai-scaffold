@@ -93,7 +93,8 @@ REM 看当前谁占着槽
 bin\mcgate.cmd status
 
 REM 占一个窗口槽（最多 30 分钟，等不到就 2 分钟后超时）
-bin\mcgate.cmd acquire --holder my-test --kind visual --hold 30 --timeout 120
+REM 窗口槽必须带 --run-dir（客户端 run 目录），否则门看不见客户端空闲、也认不回自己的窗口
+bin\mcgate.cmd acquire --holder my-test --kind visual --hold 30 --timeout 120 --run-dir D:\work\MyMod\run
 
 REM 续期 / 还槽
 bin\mcgate.cmd renew --holder my-test --hold 30
@@ -103,7 +104,28 @@ bin\mcgate.cmd release --holder my-test
 - **状态目录**：默认 `%LOCALAPPDATA%\mc-dev-gate`，换机器自动跟着用户目录走；设了环境变量 `MCGATE_ROOT` 就以它为准；老机器上已经有 `<用户目录>\.mc-dev-gate` 的继续沿用旧目录（兼容，不用搬家）。
 - **槽数可调**：窗口槽默认 1 个（`--visual-slots N`），无头槽默认 2 个（`--headless-slots N`），例如 `bin\mcgate.cmd status --visual-slots 2 --headless-slots 3`。
 - **和 `mcadb` 的配合**：`bin\mcadb.cmd launch` 会优先找**同目录**的 `mcgate.cmd`，所以只要用仓库里的 `mcadb`，坑位自动生效，不用配 `--gate` 或 `MCGATE_CMD`。查找优先级：同目录 → `--gate` → `MCGATE_CMD` → `%APPDATA%\aiscaffold\mcadb.json` 的 `gate` → `PATH`。
-- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑六组断言（acquire/status/renew/release/空闲回收/坏 rundir），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑。
+- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑十五组断言（acquire/status/renew/release/空闲回收/坏 rundir，加「一次只留一个客户端」那组的 N1~N9），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑。
+
+## 一次只能有一个客户端
+
+一台机器上**任何时刻最多只能有一个开着窗口的 Minecraft 客户端**。这是硬规矩，下面四道闸一起把它按住。
+
+1. **`mcadb launch` 默认拒绝第二个客户端**。起客户端之前它先扫全机的 `java.exe`/`javaw.exe`，只要发现一个命令行含 `net.minecraft.client.main.Main`、又不是本项目的客户端，立刻退出码 `6`，不拿槽、不起客户端：
+
+   ```
+   ERROR: another Minecraft client is already running (pid 34888, gameDir unknown);
+   use 'mcadb devices' / ask its owner to stop it, or pass --force
+   ```
+
+   确认那个客户端真的是自己不要的，再 `mcadb stop` 掉它；`--force` 可以强行绕过（**危险**，等于允许两个窗口同开）。
+
+2. **`--no-gate` 必须先证明槽真是自己的**。`mcadb launch --no-gate` 现在必须配 `--gate-holder <名字>`，脚本会调 `mcgate verify --holder <名字>` 确认那个 visual 槽确实在你名下；不是你的（或根本没槽）就退出码 `6`，一个进程都不起。找不到 `mcgate` 同样拒绝。`--force` 是唯一例外。
+
+3. **槽里记的是真实客户端 PID，回收时先杀客户端**。`owner.txt` 多了 `clientpid=`（由 `mcgate attach` 在客户端 `/api/health` 就绪后回写），回收槽（idle 4 分钟 / deadline 到期）时会先 `Stop-Process` 杀掉这个客户端，杀干净了才把槽放出来；杀不掉就保留槽报错，轮不到下一个人。只想留槽不想杀进程，用 `mcgate status --no-kill`（打印 `KEPT`）。`mcgate release` 也会拒绝「槽里客户端还活着」的请求，除非 `--force`（只删槽，不杀进程）。
+
+4. **手动 `./gradlew runClient` 仍然是禁止的**。脚本拦不到直接敲 Gradle 的人，这条只能靠自觉：真要起客户端就走 `bin\mcadb.cmd launch`，它会拿槽、会记录 PID、会在 `stop` 时精确收尾。
+
+另外两条相关变化：`mcgate status` 现在把「客户端」和「测试 JVM」分开数——`mc clients running:` 只数 `net.minecraft.client.main.Main`，`mc test JVMs running:` 数 `-Dfml.modFolders` 的 GameTest / runData 服务端，不再把无头测试进程当成开着的窗口；visual 槽如果不带 `--run-dir`，`acquire` 直接报错（没有 run 目录就查不了空闲，也没法认回自己的窗口），非要这样得显式加 `--no-idle-check`，代价是只能靠 `--hold`/deadline 到期才能放开。
 
 ## 许可证
 

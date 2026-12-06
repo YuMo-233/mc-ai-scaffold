@@ -673,3 +673,53 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
   - EXPECT: 新增 windows job 通过
   - CWD: .
 
+## 一次只留一个客户端（G-U1 ~ G-U8，2026-12-06）
+
+背景：主人两次看到同一时刻有两个客户端（一个占着槽没人管，另一个又起了一个）。根因四条——回收槽不杀客户端、`--no-gate` 只警告不拦、槽里记的是 PowerShell 的 PID 而不是客户端 PID、`mc clients running` 把 GameTest 服务端也算成客户端。这一组把四道闸都堵上：`mcgate` 的槽记录真实客户端 PID、回收前先杀客户端、`release` 拒绝活客户端、`mcadb launch` 默认拒绝第二个客户端。分支 `YuMo/mcgate-no-multi-client`。
+
+- [x] G-U1: 自检全过（含新增 N1~N9）
+  - CHECK: `powershell -NoProfile -ExecutionPolicy Bypass -File bin/mcgate-selftest.ps1`（仓库根）
+  - EXPECT: 退出码 0，最后一行 `mcgate selftest: OK 84/84 checks passed (15/15 test groups)`；全部用 `%TEMP%\mcgate-selftest-*` 假根，不碰真实门根
+  - 证据：原 T1~T6 的 38 条断言一条没删，新增 N1~N9 共 46 条
+  - CWD: .
+
+- [x] G-U2: visual 槽必须带 `--run-dir`
+  - CHECK: `mcgate acquire --holder my-test --kind visual --hold 5 --timeout 5`（假根）→ 再加 `--no-idle-check` 重跑
+  - EXPECT: 第一次退出码 1，输出 `ERROR: visual slots require --run-dir <worktree>/run (idle reclaim would be impossible); pass --no-idle-check to override`，槽没建；第二次退出码 0，槽存在，`owner.txt` 里 `idlecheck=0`，并打印 `WARNING: slot created without idle reclaim`
+  - 证据：selftest N1 / N2
+  - CWD: .
+
+- [x] G-U3: 槽里记真实客户端 PID
+  - CHECK: `mcgate attach --holder my-test --client-pid <客户端 pid> --kind visual` 后 `mcgate status --kind visual`
+  - EXPECT: 打印 `ATTACHED slot=visual-1 holder=my-test client=<pid>`；`status` 的槽行末尾出现 `client=<pid> (alive)`；`renew` 之后 `clientpid=` 与 `rundir=` 都还在；没记录过 PID 的槽显示 `client=not-recorded`，PID 已死的槽显示 `client=<pid> (dead)`
+  - 证据：selftest N3
+  - CWD: .
+
+- [x] G-U4: `release` 拒绝活客户端
+  - CHECK: 槽里挂着活客户端时 `mcgate release --holder my-test --kind visual`，再 `release --force`
+  - EXPECT: 第一次退出码 1 且打印 `ERROR: holder my-test still has a live client pid <pid>; run 'mcadb stop' first, or pass --force`，槽还在；`--force` 退出码 0，打印 `WARNING: released slot ... while client <pid> is still running`，槽没了但进程还活着（`--force` 不杀进程）
+  - 证据：selftest N5
+  - CWD: .
+
+- [x] G-U5: 回收槽之前先杀客户端
+  - CHECK: 假客户端 + `Set-OwnerStartAgo 5`（idle 线 4 分钟）后 `mcgate status --kind visual`；同一场景改跑 `status --no-kill`；再把 deadline 改成过去跑 `status`
+  - EXPECT: idle 与 deadline 两条路都打印 `KILLED slot=visual-1 holder=... client=<pid>`，槽目录消失、客户端进程确实退出；`--no-kill` 打印 `KEPT slot=... still alive; not reclaimed (--no-kill)`，槽和进程都留着；客户端杀不掉时打印 `ERROR slot=... client <pid> still alive; slot kept` 并保留槽
+  - 证据：selftest N6 / N7 / N8（顺手修了 deadline 已过期被当成「无 deadline」直接删槽、不杀客户端的老毛病）
+  - CWD: .
+
+- [x] G-U6: `mcadb launch` 默认拒绝第二个客户端、`--no-gate` 必须先证明持槽
+  - CHECK: 机器上真有客户端时跑 `mcadb launch --project <临时目录> --port 25777`；`mcadb launch --no-gate --project <临时目录>`；`mcadb launch --no-gate --gate-holder not-a-real-holder --project <临时目录>`
+  - EXPECT: 第一条退出码 6，输出 `ERROR: another Minecraft client is already running (pid ..., gameDir ...)`，不拿槽不起客户端；第二条退出码 1，输出 `ERROR: --no-gate requires --gate-holder <holder> (the slot you already hold); or pass --force`；第三条退出码 6，输出 `ERROR: --no-gate refused: holder not-a-real-holder does not own the visual slot ...`，临时目录里不出现 `gradlew` / `mcadb-launch.log`
+  - 证据：见 `REPORT-mcgate-no-multi-client.md` 的 G-N3 手工记录（真机实测 34888 被拦下；`--force` 只走到「找不到 gradlew」就停，一个进程都没起）
+  - CWD: .
+
+- [x] G-U7: 客户端和测试 JVM 分开数
+  - CHECK: `mcgate status --kind visual` 看最后两行；起一个命令行含 `fml.modFolders` 的假 java 进程、再起一个命令行含 `net.minecraft.client.main.Main` 的假 java 进程，各看一次
+  - EXPECT: 两行都在：`mc clients running: N` 只数命令行含 `net.minecraft.client.main.Main` 的进程，`mc test JVMs running: M` 只数含 `fml.modFolders` 且不含 Main 的进程；假 GameTest 只让 M +1、N 不变，假客户端只让 N +1
+  - 证据：selftest N9
+  - CWD: .
+
+- [x] G-U8: 仓库没被弄坏
+  - CHECK: `sh ./gradlew build`；`git diff --stat`；`head -c 3 bin/mcgate.ps1 bin/mcgate-selftest.ps1 | od -An -tx1`；PR 的 CI
+  - EXPECT: `BUILD SUCCESSFUL`；diff 只出现 `bin/mcgate.ps1`、`bin/mcadb.cmd`、`bin/mcgate-selftest.ps1`、`README.md`、`GATES.md`、`REPORT-mcgate-no-multi-client.md`；两个 `.ps1` 前三字节 `ef bb bf`；CI 的 `build` 与 `windows-selftest` 两条全绿
+  - CWD: .

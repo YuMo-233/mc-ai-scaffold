@@ -5,6 +5,9 @@
   [int]$Timeout = 1800,
   [int]$Hold = 30,
   [switch]$Force,
+  [Alias("no-kill")][switch]$NoKill,
+  [Alias("no-idle-check")][switch]$NoIdleCheck,
+  [Alias("client-pid")][int]$ClientPid = 0,
   [Alias("idle-min")][int]$IdleMin = 4,
   [Alias("boot-grace-min")][int]$BootGraceMin = 10,
   [Alias("run-dir")][string]$RunDir = "",
@@ -43,7 +46,9 @@ function Get-SlotNames([string]$k) {
 
 function Read-Owner([string]$dir) {
   $f = Join-Path $dir "owner.txt"
-  $o = @{ holder = ""; kind = ""; pid = ""; start = ""; deadline = ""; rundir = "" }
+  # clientpid = the java process that actually owns the window (empty in slots written
+  # before 2026-12-06: those only knew the pid of the PowerShell that ran acquire).
+  $o = @{ holder = ""; kind = ""; pid = ""; start = ""; deadline = ""; rundir = ""; clientpid = ""; idlecheck = "" }
   if (Test-Path $f) {
     foreach ($line in (Get-Content $f -Encoding UTF8)) {
       $i = $line.IndexOf("=")
@@ -59,12 +64,29 @@ function Read-Owner([string]$dir) {
   return $o
 }
 
-function Get-RemainingSecs($owner) {
-  if (-not $owner.deadline) { return -1 }
+# Rewrite a slot's owner.txt from a hashtable. Every field the caller did not touch is
+# written back verbatim, so `renew` / `attach` never drop rundir or clientpid.
+function Write-Owner([string]$dir, [hashtable]$owner) {
+  $known = @("holder", "kind", "pid", "start", "deadline", "rundir", "clientpid", "idlecheck")
+  $out = @()
+  foreach ($k in $known) { $out += ([string]$k + "=" + [string]$owner[$k]) }
+  foreach ($k in $owner.Keys) { if ($known -notcontains $k) { $out += ([string]$k + "=" + [string]$owner[$k]) } }
+  Set-Content -Path (Join-Path $dir "owner.txt") -Value ($out -join "`n") -Encoding UTF8
+}
+
+function Get-Deadline($owner) {
+  if (-not $owner.deadline) { return $null }
   try {
-    $d = [datetime]::Parse($owner.deadline, $null, [System.Globalization.DateTimeStyles]::RoundtripKind)
-    return [int]($d.ToUniversalTime() - [datetime]::UtcNow).TotalSeconds
-  } catch { return -1 }
+    return [datetime]::Parse($owner.deadline, $null, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+  } catch { return $null }
+}
+
+function Get-RemainingSecs($owner) {
+  $d = Get-Deadline $owner
+  # -1 keeps the old "no deadline recorded" display; a *passed* deadline is told apart by
+  # Get-Deadline in Clear-Expired (it used to be swallowed by this -1 and silently dropped).
+  if ($null -eq $d) { return -1 }
+  return [int]($d - [datetime]::UtcNow).TotalSeconds
 }
 
 # How long has this slot gone without an aiscaffold API request?
@@ -119,41 +141,168 @@ function Get-IdleSecs($owner, [bool]$Quiet = $false) {
   return [int]$age
 }
 
+# ---- path / process helpers ------------------------------------------------
+
+# Windows path compare: slash -> backslash, drop a trailing backslash, then -ieq.
+# Deliberately NOT a [/\\] character class in a regex: this file is read by Windows
+# PowerShell, and `-match '[/\\]'` is easy to get wrong there. Plain string work only.
+function ConvertTo-GatePath([string]$p) {
+  if ($null -eq $p) { return "" }
+  $v = ([string]$p).Trim()
+  if ($v.Length -ge 2 -and $v.StartsWith('"') -and $v.EndsWith('"')) { $v = $v.Substring(1, $v.Length - 2) }
+  $v = $v -replace '/', '\'
+  while ($v.Length -gt 2 -and $v.EndsWith('\')) { $v = $v.Substring(0, $v.Length - 1) }
+  return $v
+}
+
+function Test-ProcessAlive([int]$ProcId) {
+  if ($ProcId -le 0) { return $false }
+  try { $null = Get-Process -Id $ProcId -ErrorAction Stop; return $true } catch { return $false }
+}
+
+# Read one `--name value` / `--name=value` argument (optionally quoted) out of a command line.
+function Get-CmdValue([string]$cmd, [string]$name) {
+  if (-not $cmd) { return "" }
+  $m = [regex]::Match($cmd, ('--' + $name + '(?:=|\s+)(?:"([^"]*)"|([^\s"]+))'))
+  if (-not $m.Success) { return "" }
+  if ($m.Groups[1].Success) { return $m.Groups[1].Value }
+  return $m.Groups[2].Value
+}
+
+$script:ProcCache = $null
+
+function Get-JavaProcs {
+  if ($null -ne $script:ProcCache) { return $script:ProcCache }
+  $list = @()
+  $procs = Get-CimInstance Win32_Process -Filter "Name='java.exe' or Name='javaw.exe'" -ErrorAction SilentlyContinue
+  foreach ($x in $procs) {
+    if (-not $x.CommandLine) { continue }
+    $cl = [string]$x.CommandLine
+    $list += [pscustomobject]@{
+      Pid = [int]$x.ProcessId
+      Name = [string]$x.Name
+      CommandLine = $cl
+      GameDir = (Get-CmdValue $cl "gameDir")
+    }
+  }
+  $script:ProcCache = $list
+  return $list
+}
+
+function Get-ClientProcs {
+  $hits = @()
+  foreach ($p in @(Get-JavaProcs)) {
+    if ($p.CommandLine -match 'net\.minecraft\.client\.main\.Main') { $hits += $p }
+  }
+  return $hits
+}
+
+# Which live client belongs to this slot? The recorded clientpid wins; otherwise look for a
+# java process whose --gameDir is the slot's rundir. Empty array = "cannot tell / none".
+function Get-SlotClients($owner) {
+  $cp = 0
+  if ($owner.clientpid) { [void][int]::TryParse([string]$owner.clientpid, [ref]$cp) }
+  if ($cp -gt 0 -and (Test-ProcessAlive $cp)) { return @($cp) }
+  $want = ConvertTo-GatePath ([string]$owner.rundir)
+  if (-not $want) { return @() }
+  $hits = @()
+  foreach ($p in @(Get-ClientProcs)) {
+    if ((ConvertTo-GatePath $p.GameDir) -ieq $want) { $hits += $p.Pid }
+  }
+  return $hits
+}
+
+function Get-SlotClientText($owner) {
+  $cp = 0
+  if ($owner.clientpid) { [void][int]::TryParse([string]$owner.clientpid, [ref]$cp) }
+  if ($cp -gt 0) {
+    if (Test-ProcessAlive $cp) { return ("client=" + $cp + " (alive)") }
+    return ("client=" + $cp + " (dead)")
+  }
+  $found = @(Get-SlotClients $owner)
+  if ($found.Count -eq 1) { return ("client=" + $found[0] + " (alive)") }
+  return "client=not-recorded"
+}
+
+# Kill the slot's clients and wait (max 10s) until they are really gone.
+# Returns the pids that are still alive.
+function Stop-SlotClients([int[]]$pids) {
+  foreach ($p in $pids) {
+    try { Stop-Process -Id $p -Force -ErrorAction Stop } catch { }
+  }
+  $script:ProcCache = $null
+  $deadline = [datetime]::UtcNow.AddSeconds(10)
+  while ([datetime]::UtcNow -lt $deadline) {
+    $alive = @()
+    foreach ($p in $pids) { if (Test-ProcessAlive $p) { $alive += $p } }
+    if ($alive.Count -eq 0) { return @() }
+    Start-Sleep -Milliseconds 200
+  }
+  $alive = @()
+  foreach ($p in $pids) { if (Test-ProcessAlive $p) { $alive += $p } }
+  return $alive
+}
+
 function Remove-Slot([string]$dir) {
   try { Remove-Item -Path $dir -Recurse -Force -ErrorAction Stop } catch { }
 }
 
 # Free up slots whose deadline has passed (holder crashed or forgot to release).
+# 2026-12-06: a reclaimed slot used to keep its client alive; the next holder then saw
+# "[visual-1] free" and started a second window. Now the client is killed first and the
+# slot is only dropped once the process is gone (--no-kill keeps both).
 function Clear-Expired([string[]]$slots) {
   foreach ($s in $slots) {
     $dir = Join-Path $root $s
     if (-not (Test-Path $dir)) { continue }
     $o = Read-Owner $dir
+    $dl = Get-Deadline $o
     $left = Get-RemainingSecs $o
-    if ($left -lt 0) {
+    $reclaimTxt = ""
+    if ($null -eq $dl) {
       Write-Output ("STALE  slot=" + $s + " holder=" + $o.holder + " (no deadline, reclaimed)")
       Remove-Slot $dir
+      continue
     } elseif ($left -le 0) {
-      Write-Output ("STALE  slot=" + $s + " holder=" + $o.holder + " (deadline passed, reclaimed)")
-      Remove-Slot $dir
+      $reclaimTxt = "STALE  slot=" + $s + " holder=" + $o.holder + " (deadline passed, reclaimed)"
     } elseif ($IdleMin -gt 0) {
       # 2026-12-06: a slot nobody is driving (no aiscaffold request) must not block others.
       $idle = Get-IdleSecs $o $true
       if ($idle -ge 0 -and $idle -ge ($IdleMin * 60)) {
-        Write-Output ("IDLE   slot=" + $s + " holder=" + $o.holder + " (no aiscaffold request for " + [int]($idle / 60) + "m" + [int]($idle % 60) + "s, reclaimed; its client may still be running -- check 'mc clients running')")
-        Remove-Slot $dir
+        $reclaimTxt = "IDLE   slot=" + $s + " holder=" + $o.holder + " (no aiscaffold request for " + [int]($idle / 60) + "m" + [int]($idle % 60) + "s, reclaimed; its client may still be running -- check 'mc clients running')"
       }
     }
+    if (-not $reclaimTxt) { continue }
+    $clients = @(Get-SlotClients $o)
+    if ($clients.Count -eq 0) {
+      # No client we can prove belongs to this slot: the old, quiet reclaim.
+      Write-Output $reclaimTxt
+      Remove-Slot $dir
+      continue
+    }
+    $pidTxt = ($clients -join ",")
+    if ($NoKill) {
+      Write-Output ("KEPT slot=" + $s + " holder=" + $o.holder + " client=" + $pidTxt + " still alive; not reclaimed (--no-kill)")
+      continue
+    }
+    $still = @(Stop-SlotClients $clients)
+    if ($still.Count -gt 0) {
+      Write-Output ("ERROR slot=" + $s + " client " + ($still -join ",") + " still alive; slot kept")
+      continue
+    }
+    Write-Output ("KILLED slot=" + $s + " holder=" + $o.holder + " client=" + $pidTxt)
+    Remove-Slot $dir
   }
 }
 
-function Get-McClientCount {
-  $p = Get-CimInstance Win32_Process -Filter "Name='java.exe' or Name='javaw.exe'" -ErrorAction SilentlyContinue
-  $n = 0
-  foreach ($x in $p) {
-    if ($x.CommandLine -and ($x.CommandLine -match 'net\.minecraft\.client\.main\.Main' -or $x.CommandLine -match 'fml\.modFolders')) { $n++ }
+function Get-McProcessCounts {
+  $clients = 0
+  $tests = 0
+  foreach ($p in @(Get-JavaProcs)) {
+    if ($p.CommandLine -match 'net\.minecraft\.client\.main\.Main') { $clients++ }
+    elseif ($p.CommandLine -match 'fml\.modFolders') { $tests++ }
   }
-  return $n
+  return [pscustomobject]@{ Clients = $clients; Tests = $tests }
 }
 
 function Show-Status([string[]]$slots, [string]$k) {
@@ -167,12 +316,14 @@ function Show-Status([string[]]$slots, [string]$k) {
       $idleTxt = ""
       $idle = Get-IdleSecs $o
       if ($IdleMin -gt 0 -and $idle -ge 0) { $idleTxt = "  idle=" + [int]$idle + "s (reclaim at " + ($IdleMin * 60) + "s)" }
-      Write-Output ("  [" + $s + "] BUSY   holder=" + $o.holder + "  pid=" + $o.pid + "  remaining=" + $left + "s" + $idleTxt)
+      Write-Output ("  [" + $s + "] BUSY   holder=" + $o.holder + "  pid=" + $o.pid + "  remaining=" + $left + "s" + $idleTxt + "  " + (Get-SlotClientText $o))
     } else {
       Write-Output ("  [" + $s + "] free")
     }
   }
-  Write-Output ("mc clients running: " + (Get-McClientCount))
+  $cnt = Get-McProcessCounts
+  Write-Output ("mc clients running: " + $cnt.Clients)
+  Write-Output ("mc test JVMs running: " + $cnt.Tests)
   try {
     $os = Get-CimInstance Win32_OperatingSystem
     Write-Output ("ram total=" + [math]::Round($os.TotalVisibleMemorySize / 1MB, 1) + "GB free=" + [math]::Round($os.FreePhysicalMemory / 1MB, 1) + "GB")
@@ -191,22 +342,95 @@ switch ($Action.ToLower()) {
     if (-not $Holder) {
       if ($Force) { $Holder = "" } else { Write-Output "ERROR: --holder <name> required (or --force to release everything)"; exit 1 }
     }
-    $n = 0
+    $targets = @()
     foreach ($s in $slots) {
       $dir = Join-Path $root $s
       if (-not (Test-Path $dir)) { continue }
       $o = Read-Owner $dir
-      if ($Force -or $o.holder -eq $Holder) {
-        Remove-Slot $dir
-        Write-Output ("RELEASED slot=" + $s + " holder=" + $o.holder)
-        $n++
+      if ($Force -or $o.holder -eq $Holder) { $targets += [pscustomobject]@{ Slot = $s; Dir = $dir; Owner = $o } }
+    }
+    # Releasing a slot while its window is still open is exactly how the machine ended up
+    # with two clients: the next holder sees a free slot. Refuse unless --force.
+    if (-not $Force) {
+      foreach ($t in $targets) {
+        $cl = @(Get-SlotClients $t.Owner)
+        if ($cl.Count -gt 0) {
+          Write-Output ("ERROR: holder " + $Holder + " still has a live client pid " + ($cl -join ",") + "; run 'mcadb stop' first, or pass --force")
+          exit 1
+        }
       }
+    }
+    $n = 0
+    foreach ($t in $targets) {
+      $cl = @(Get-SlotClients $t.Owner)
+      Remove-Slot $t.Dir
+      if ($cl.Count -gt 0) {
+        Write-Output ("WARNING: released slot " + $t.Slot + " holder=" + $t.Owner.holder + " while client " + ($cl -join ",") + " is still running")
+      } else {
+        Write-Output ("RELEASED slot=" + $t.Slot + " holder=" + $t.Owner.holder)
+      }
+      $n++
     }
     if ($n -eq 0) { Write-Output ("nothing released (holder='" + $Holder + "' holds no slot of kind " + $Kind + ")") }
     exit 0
   }
+  "attach" {
+    # Record which java process is really behind this slot (the client's pid, not the
+    # pid of the shell that ran acquire).
+    if (-not $Holder) { Write-Output "ERROR: --holder <name> required"; exit 1 }
+    $target = $null
+    $targetDir = $null
+    $targetSlot = $null
+    foreach ($s in $slots) {
+      $dir = Join-Path $root $s
+      if (-not (Test-Path $dir)) { continue }
+      $o = Read-Owner $dir
+      if ($o.holder -eq $Holder) { $target = $o; $targetDir = $dir; $targetSlot = $s; break }
+    }
+    if (-not $target) { Write-Output ("ERROR: no slot held by " + $Holder); exit 1 }
+    $cp = $ClientPid
+    if ($cp -gt 0) {
+      if (-not (Test-ProcessAlive $cp)) { Write-Output ("ERROR: client pid " + $cp + " is not running"); exit 1 }
+    } else {
+      $found = @(Get-SlotClients $target)
+      if ($found.Count -eq 0) {
+        Write-Output ("ERROR: no live client found for rundir " + $target.rundir)
+        exit 2
+      }
+      if ($found.Count -gt 1) {
+        Write-Output ("ERROR: " + $found.Count + " live clients found for rundir " + $target.rundir + ": pid " + ($found -join ", "))
+        exit 2
+      }
+      $cp = [int]$found[0]
+    }
+    $target.clientpid = [string]$cp
+    Write-Owner $targetDir $target
+    Write-Output ("ATTACHED slot=" + $targetSlot + " holder=" + $Holder + " client=" + $cp)
+    exit 0
+  }
+  "verify" {
+    # Read-only: does this holder own the slot right now? (mcadb --no-gate asks this.)
+    if (-not $Holder) { Write-Output "ERROR: --holder <name> required"; exit 1 }
+    foreach ($s in $slots) {
+      $dir = Join-Path $root $s
+      if (-not (Test-Path $dir)) { continue }
+      $o = Read-Owner $dir
+      if ($o.holder -eq $Holder) { Write-Output ("OK slot=" + $s + " holder=" + $Holder); exit 0 }
+    }
+    Write-Output ("NO slot=" + $Kind + " holder=" + $Holder)
+    exit 1
+  }
   "acquire" {
     if (-not $Holder) { Write-Output "ERROR: --holder <name> required (put your task name here so others can see who holds it)"; exit 1 }
+    # A visual slot without a run dir can never be idle-reclaimed (no stamp to look at),
+    # and it can never find its client again -- that is how stale windows piled up.
+    if ($Kind -eq "visual" -and -not $RunDir -and -not $NoIdleCheck) {
+      Write-Output "ERROR: visual slots require --run-dir <worktree>/run (idle reclaim would be impossible); pass --no-idle-check to override"
+      exit 1
+    }
+    if ($Kind -eq "visual" -and -not $RunDir) {
+      Write-Output "WARNING: slot created without idle reclaim (--no-idle-check); only --hold/deadline will free it"
+    }
     if ($Hold -lt 1) { $Hold = 1 }
     if ($Hold -gt 180) { $Hold = 180 }
     $deadline = [datetime]::UtcNow.AddMinutes($Hold)
@@ -218,15 +442,18 @@ switch ($Action.ToLower()) {
         $dir = Join-Path $root $s
         try {
           New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
-          $body = @(
-            ("holder=" + $Holder),
-            ("kind=" + $Kind),
-            ("pid=" + $PID),
-            ("start=" + $started.ToString("o")),
-            ("deadline=" + $deadline.ToString("o")),
-            ("rundir=" + $RunDir)
-          ) -join "`n"
-          Set-Content -Path (Join-Path $dir "owner.txt") -Value $body -Encoding UTF8
+          $body = @{
+            holder = $Holder
+            kind = $Kind
+            pid = [string]$PID
+            start = $started.ToString("o")
+            deadline = $deadline.ToString("o")
+            rundir = $RunDir
+            clientpid = ""
+            idlecheck = "1"
+          }
+          if ($NoIdleCheck) { $body.idlecheck = "0" }
+          Write-Owner $dir $body
           Write-Output ("ACQUIRED slot=" + $s + " holder=" + $Holder + " hold=" + $Hold + "min deadline=" + $deadline.ToString("o"))
           exit 0
         } catch {
@@ -263,11 +490,7 @@ switch ($Action.ToLower()) {
       $o = Read-Owner $dir
       if ($o.holder -eq $Holder) {
         $o.deadline = $deadline.ToString("o")
-        $body = @(
-          ("holder=" + $o.holder), ("kind=" + $o.kind), ("pid=" + $o.pid),
-          ("start=" + $o.start), ("deadline=" + $o.deadline), ("rundir=" + $o.rundir)
-        ) -join "`n"
-        Set-Content -Path (Join-Path $dir "owner.txt") -Value $body -Encoding UTF8
+        Write-Owner $dir $o
         Write-Output ("RENEWED slot=" + $s + " deadline=" + $o.deadline)
         $n++
       }
@@ -278,8 +501,10 @@ switch ($Action.ToLower()) {
   default {
     Write-Output "mcgate: machine-wide Minecraft instance gate"
     Write-Output ""
-    Write-Output "  mcgate status  [--kind visual|headless] [--visual-slots N] [--headless-slots N]"
-    Write-Output "  mcgate acquire --holder <name> [--kind visual|headless] [--hold <minutes>] [--timeout <seconds>] [--run-dir <client run dir>]"
+    Write-Output "  mcgate status  [--kind visual|headless] [--visual-slots N] [--headless-slots N] [--no-kill]"
+    Write-Output "  mcgate acquire --holder <name> [--kind visual|headless] [--hold <minutes>] [--timeout <seconds>] [--run-dir <client run dir>] [--no-idle-check]"
+    Write-Output "  mcgate attach  --holder <name> [--client-pid <pid>] [--kind visual]"
+    Write-Output "  mcgate verify  --holder <name> [--kind visual]"
     Write-Output "  mcgate renew   --holder <name> [--hold <minutes>]"
     Write-Output "  mcgate release --holder <name> [--kind ...] [--force]"
     Write-Output ""
@@ -297,6 +522,16 @@ switch ($Action.ToLower()) {
     Write-Output "  --boot-grace-min N : a slot whose client has never written a stamp keeps the slot for N"
     Write-Output "                 minutes before --idle-min applies (default 10; covers a cold build + boot)."
     Write-Output "  --run-dir D  : the client run dir holding aiscaffold-activity.txt (usually <worktree>\run)"
+    Write-Output "                 Required for visual slots: without it the gate can neither see the client"
+    Write-Output "                 going idle nor find the window again."
+    Write-Output "  --no-idle-check : create a visual slot without a run dir anyway (no idle reclaim)."
+    Write-Output "  --no-kill   : on reclaim keep the slot and the client (prints KEPT) instead of killing it."
+    Write-Output "  --force     : release even though the slot's client is still running (slot only, no kill)."
+    Write-Output ""
+    Write-Output "  Reclaiming an expired/idle slot now kills the client that belongs to it first"
+    Write-Output "  (KILLED slot=... client=...) so the next holder never starts a second window."
+    Write-Output "  'attach --client-pid P' records the real client pid in owner.txt; 'verify --holder H'"
+    Write-Output "  tells you whether H still owns the slot (exit 0 = yes, 1 = no)."
     exit 0
   }
 }

@@ -195,21 +195,30 @@ function Show-LaunchHelp {
         '',
         '用法:',
         '  mcadb launch [--project <目录>] [--port <n>] [--hold <分钟>]',
-        '               [--timeout <秒>] [--no-gate] [--gate <mcgate.cmd>] [--wait]',
+        '               [--timeout <秒>] [--gate <mcgate.cmd>] [--wait]',
+        '               [--no-gate --gate-holder <名字>] [--force]',
         '',
         '选项:',
         '  --project <dir>    Gradle 项目目录（省略时从当前目录向上找 gradlew.bat + build.gradle）',
         '  --port <n>         客户端 HTTP 端口，写进 <project>/run/config/aiscaffold-common.toml',
         '  --hold <分钟>      窗口槽最长占用分钟数（默认 180）',
         '  --timeout <秒>     等窗口槽超时（默认 600）与等客户端就绪超时（默认 900）',
-        '  --no-gate          不拿窗口槽直接启动（危险：可能同开两个客户端互相拖帧）',
+        '  --no-gate          不拿窗口槽直接启动，但必须先证明槽真的是你的：',
+        '                     必须配 --gate-holder <名字>（mcgate verify 通过才放行）',
+        '  --gate-holder <n>  已经持有的窗口槽 holder 名字（配合 --no-gate 使用）',
+        '  --force            危险：绕过唯一客户端保护（有别的客户端也照起）和 --no-gate 校验',
         '  --gate <path>      指定 mcgate.cmd 路径（优先于 MCGATE_CMD / mcadb.json / PATH）',
         '  --wait             前台守着：每 20 分钟 mcgate renew，客户端退出后 mcgate release',
         '',
-        '默认行为（后台）：拿到槽 -> 起 gradlew runClient -> 等到 /api/health 返回 "ok":true ->',
-        '打印 {"ok":true,"already":false,"serial":"...","port":...,"pid":...}，客户端继续在后台跑。',
+        '默认行为（后台）：确认全机没有别的客户端 -> 拿到槽 -> 起 gradlew runClient ->',
+        '等到 /api/health 返回 "ok":true -> 把真实客户端 PID 写进槽 -> 打印',
+        '{"ok":true,"already":false,"serial":"...","port":...,"pid":...}，客户端继续在后台跑。',
         '',
-        '退出码: 0 成功 / 1 参数错误或找不到项目 / 4 窗口槽被占 / 5 客户端没就绪',
+        '默认就是「有别的客户端就拒绝」：扫描所有 java 进程，只要有一个开着窗口的 Minecraft',
+        '客户端且不是本项目的，直接退出 6，不拿槽也不起客户端。',
+        '',
+        '退出码: 0 成功 / 1 参数错误或找不到项目 / 4 窗口槽被占 / 5 客户端没就绪 /',
+        '        6 已有别的客户端在跑，或 --no-gate 校验不通过',
         '启动记录: <project>/run/.mcadb-launch.json（stop 据此精确 PID 收尾）'
     )
     foreach ($l in $lines) { [Console]::Out.WriteLine($l) }
@@ -506,6 +515,71 @@ function Invoke-GateRelease([string]$Holder, [string]$GateOverride) {
     if ($r.Code -ne 0) { Err "warn: mcgate release failed (exit $($r.Code)): $($r.Text)" }
 }
 
+function Invoke-GateVerify([string]$GatePath, [string]$Holder) {
+    # 只读：问槽到底是不是这个 holder 拿着（mcgate verify，0=是 1=不是）
+    if ([string]::IsNullOrWhiteSpace($GatePath)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($Holder)) { return $null }
+    return Invoke-Mcgate $GatePath @('verify', '--holder', $Holder, '--kind', 'visual')
+}
+
+function Invoke-GateAttach([string]$GatePath, [string]$Holder, [int]$ClientPid) {
+    # 把真实客户端 PID 写进槽，回收时门才知道该杀哪个进程
+    if ([string]::IsNullOrWhiteSpace($GatePath)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($Holder)) { return $null }
+    if ($ClientPid -le 0) { return $null }
+    return Invoke-Mcgate $GatePath @('attach', '--holder', $Holder, '--client-pid', [string]$ClientPid, '--kind', 'visual')
+}
+
+# Windows 路径比较：斜杠统一成反斜杠、去尾部反斜杠、去引号，再 -ieq。
+# 故意不用 [/\\] 这种正则字符集：Windows PowerShell 里写错就报「未终止的 [] 集」。
+function ConvertTo-NormPath([string]$p) {
+    if ([string]::IsNullOrWhiteSpace($p)) { return '' }
+    $v = $p.Trim()
+    if ($v.Length -ge 2 -and $v.StartsWith('"') -and $v.EndsWith('"')) { $v = $v.Substring(1, $v.Length - 2) }
+    $v = $v -replace '/', '\'
+    while ($v.Length -gt 2 -and $v.EndsWith('\')) { $v = $v.Substring(0, $v.Length - 1) }
+    return $v
+}
+
+# 从命令行里取 `--name value` / `--name=value`（值可能带引号）
+function Get-CmdlineValue([string]$Cmd, [string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Cmd)) { return '' }
+    $m = [regex]::Match($Cmd, ('--' + $Name + '(?:=|\s+)(?:"([^"]*)"|([^\s"]+))'))
+    if (-not $m.Success) { return '' }
+    if ($m.Groups[1].Success) { return $m.Groups[1].Value }
+    return $m.Groups[2].Value
+}
+
+# 全机所有「开着窗口的 Minecraft 客户端」java 进程
+function Get-RunningClients {
+    $list = @()
+    $procs = Get-CimInstance Win32_Process -Filter "Name='java.exe' or Name='javaw.exe'" -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+        if (-not $p.CommandLine) { continue }
+        $cl = [string]$p.CommandLine
+        if ($cl -notmatch 'net\.minecraft\.client\.main\.Main') { continue }
+        $list += [PSCustomObject]@{
+            Pid = [int]$p.ProcessId
+            CommandLine = $cl
+            GameDir = (Get-CmdlineValue $cl 'gameDir')
+        }
+    }
+    return $list
+}
+
+# 找一个「不是本项目」的活客户端。本项目自己的（gameDir 等于本项目 run 目录，
+# 或 PID 就是启动记录里那个）不算——幂等检查已经先处理过它了。
+function Find-ForeignClient([string]$ThisRunDir, [int]$ThisPid) {
+    $want = ConvertTo-NormPath $ThisRunDir
+    foreach ($p in @(Get-RunningClients)) {
+        if ($ThisPid -gt 0 -and $p.Pid -eq $ThisPid) { continue }
+        $gd = ConvertTo-NormPath $p.GameDir
+        if ($want -and $gd -and ($gd -ieq $want)) { continue }
+        return $p
+    }
+    return $null
+}
+
 function Read-LaunchRecord([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     try {
@@ -534,6 +608,7 @@ function Test-RecordGateUsed($rec) {
 function Invoke-Launch([string[]]$Arguments) {
     $opt = @{
         Project = $null; Port = 0; Hold = 180; Timeout = 0; NoGate = $false; Gate = $null; Wait = $false
+        GateHolder = $null; Force = $false
     }
     $k = 0
     while ($k -lt $Arguments.Count) {
@@ -548,6 +623,9 @@ function Invoke-Launch([string[]]$Arguments) {
         elseif ($a -eq '--timeout') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --timeout 缺少参数'; exit 1 }; $opt.Timeout = [int]$Arguments[$k] }
         elseif ($a -like '--timeout=*') { $opt.Timeout = [int]$a.Substring(10) }
         elseif ($a -eq '--no-gate') { $opt.NoGate = $true }
+        elseif ($a -eq '--gate-holder') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --gate-holder 缺少参数'; exit 1 }; $opt.GateHolder = [string]$Arguments[$k] }
+        elseif ($a -like '--gate-holder=*') { $opt.GateHolder = $a.Substring(14) }
+        elseif ($a -eq '--force') { $opt.Force = $true }
         elseif ($a -eq '--gate') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --gate 缺少参数'; exit 1 }; $opt.Gate = [string]$Arguments[$k] }
         elseif ($a -like '--gate=*') { $opt.Gate = $a.Substring(7) }
         elseif ($a -eq '--wait') { $opt.Wait = $true }
@@ -581,6 +659,46 @@ function Invoke-Launch([string[]]$Arguments) {
         }
     }
 
+    # ---- 2.5) --no-gate 必须先证明槽真的是自己的 ------------------------
+    # 之前 --no-gate 只打一行 warn 就放行，18:37 那个工人就是这么在不持槽的情况下
+    # 起了第二个客户端的。现在不持槽（verify 不过）就退出 6，--force 才是唯一例外。
+    $gateVerified = $false
+    $gatePath = $null
+    if ($opt.NoGate -and -not $opt.Force) {
+        if ([string]::IsNullOrWhiteSpace($opt.GateHolder)) {
+            Err 'ERROR: --no-gate requires --gate-holder <holder> (the slot you already hold); or pass --force'
+            exit 1
+        }
+        $gatePath = Find-Mcgate $opt.Gate
+        if (-not $gatePath) {
+            Err 'ERROR: --no-gate refused: no mcgate found, cannot verify the window slot; pass --force to skip'
+            exit 6
+        }
+        $v = Invoke-GateVerify $gatePath $opt.GateHolder
+        if ($null -eq $v -or $v.Code -ne 0) {
+            $why = ''
+            if ($null -ne $v) { $why = ' (' + $v.Text + ')' }
+            Err ('ERROR: --no-gate refused: holder ' + $opt.GateHolder + ' does not own the visual slot' + $why + '; acquire it first or pass --force')
+            exit 6
+        }
+        $gateVerified = $true
+    }
+
+    # ---- 2.6) 全机唯一客户端：本项目之外还有一个开窗口的客户端就退出 ------
+    # 主人要求「任何时刻这台机器上最多一个开窗口的客户端」。本项目自己的客户端已经被
+    # 上面的幂等检查处理掉，所以走到这里还扫到客户端，说明是别人的。
+    if (-not $opt.Force) {
+        $recPid = 0
+        if ($null -ne $rec) { [void][int]::TryParse([string]$rec.pid, [ref]$recPid) }
+        $other = Find-ForeignClient $runDir $recPid
+        if ($null -ne $other) {
+            $gd = $other.GameDir
+            if ([string]::IsNullOrWhiteSpace($gd)) { $gd = 'unknown' }
+            Err ('ERROR: another Minecraft client is already running (pid ' + $other.Pid + ', gameDir ' + $gd + '); use ''mcadb devices'' / ask its owner to stop it, or pass --force')
+            exit 6
+        }
+    }
+
     # ---- 3) 定端口：--port > 配置 [http] port > 25599
     $configPort = Get-ConfigPort $configPath
     $port = 25599
@@ -594,7 +712,7 @@ function Invoke-Launch([string[]]$Arguments) {
 
     $holder = 'mcadb:' + (Split-Path -Leaf $project)
     $gateAcquired = $false
-    $gatePath = $null
+    # $gatePath 在 2.5) 里可能已经找到了（--no-gate --gate-holder 那条路），这里不能清空
     $keepGate = $false
     $gateTimeout = 600
     $readyTimeout = 900
@@ -667,12 +785,29 @@ function Invoke-Launch([string[]]$Arguments) {
         }
         $clientPid = 0
         [void][int]::TryParse([string]$hit.pid, [ref]$clientPid)
+
+        # ---- 8.5) 把真实客户端 PID 写回窗口槽
+        # 槽里原来记的是「跑 acquire 的那个 PowerShell 的 PID」，门根本判不出窗口还在不在。
+        # 拿槽或用 --gate-holder 证明了持槽时，把真正的 java PID 写进去；失败只 warn。
+        $attachHolder = $null
+        if ($gateAcquired) { $attachHolder = $holder }
+        elseif ($gateVerified) { $attachHolder = $opt.GateHolder }
+        if ($attachHolder -and $gatePath) {
+            $ar = Invoke-GateAttach $gatePath $attachHolder $clientPid
+            if ($null -eq $ar -or $ar.Code -ne 0) {
+                $why = 'no mcgate'
+                if ($null -ne $ar) { $why = 'exit ' + $ar.Code + ': ' + ($ar.Text -replace "`r?`n", ' | ') }
+                Err ('warn: mcgate attach failed: ' + $why)
+            }
+        }
+
         $record = [ordered]@{
             project = $project
             port = $port
             serial = [string]$hit.id
             pid = $clientPid
             holder = $holder
+            gateHolder = [string]$attachHolder
             startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             gate = [bool]$gateAcquired
             gatePath = [string]$gatePath
@@ -751,6 +886,12 @@ function Invoke-Stop([string[]]$Arguments) {
     Stop-Process -Id $rPid -Force -ErrorAction Stop
     $deadline = [datetime]::UtcNow.AddSeconds(10)
     while ((Test-ProcessAlive $rPid) -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    if (Test-ProcessAlive $rPid) {
+        # mcgate release 现在会拒绝「槽里客户端还活着」的请求；杀不掉就绝不能还槽，
+        # 否则下一个人看到空格子又会起一个客户端（就是这次要堵的漏）。
+        Err "client $rPid did not exit within 10s; window slot kept (retry 'mcadb stop' or use 'mcgate release --force')"
+        exit 1
+    }
     Remove-Item -LiteralPath $recPath -Force -ErrorAction SilentlyContinue
     if ($gateUsed -and -not $opt.KeepGate) { Invoke-GateRelease $holder $gatePath }
     Out-Json ([ordered]@{ ok = $true; stopped = $rPid })
