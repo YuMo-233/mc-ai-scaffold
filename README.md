@@ -59,6 +59,29 @@ curl -s -X POST -H "Content-Type: application/json" \
 对应的函数名是 `client.cursor`（无参）与 `client.move`（参数 `x`、`y`），也能走 `/api/call` 调。
 注意 `POST /api/input/move` 只管光标位置，要真的点一下请用 `/api/input/tap`。
 
+## 一条指令起客户端（`bin/mcadb launch`）
+
+`bin/mcadb.cmd` 除了当 adb 用，还能把「拿窗口槽」和「起客户端」焊成一条指令：
+
+```bat
+REM 起客户端：拿窗口槽 → ./gradlew runClient → 等 /api/health 就绪 → 打印结果
+bin\mcadb.cmd launch
+
+REM 指定端口（写进 run\config\aiscaffold-common.toml，只改 [http] 那一段的 port 一行）
+bin\mcadb.cmd launch --port 25621
+
+REM 停掉 launch 起的那个客户端，并把窗口槽还回去
+bin\mcadb.cmd stop
+```
+
+- 成功打印 `{"ok": true, "already": false, "serial": "Steve", "port": 25621, "pid": 12345}`，客户端留在后台继续跑。
+- **幂等**：启动记录（`run/.mcadb-launch.json`）里的 PID 还活着、端口上 `/api/health` 也真回 `ok` 时，再跑一次 `launch` 只会打印 `"already": true`，不会起第二个客户端。想换端口先 `stop`。
+- **先占槽再起客户端**：`launch` 先 `mcgate acquire`（默认 `--hold 180` 分钟）再起 `gradlew`，起不成就一个客户端都不起；拿到槽之后任何失败（就绪超时、Ctrl+C）都会先还槽再退。
+- **`stop` 只杀启动记录里的那个 PID**，且杀之前复核命令行确实是 Minecraft 客户端（防 PID 复用）；`--keep-gate` 保留窗口槽不还。
+- 退出码：`0` 成功（含已存在）、`1` 参数错 / 没有启动记录、`4` 窗口槽被占（超时）、`5` 客户端就绪超时。详细参数见 `bin\mcadb.cmd launch --help`。
+
+端口为什么写配置文件而不是命令行：`./gradlew runClient -Dfoo=bar` 只会把 `-D` 交给 Gradle 自己的 JVM，传不进游戏客户端；`run/config/aiscaffold-common.toml` 的 `[http] port` 是客户端自己读的，所以这是唯一不依赖 Gradle 的传参方式。
+
 ## 许可证
 
 本项目采用 **Apache License 2.0**，作者：郁子酱 (YuMo233)。完整条款见仓库根目录的 [`LICENSE`](LICENSE)。

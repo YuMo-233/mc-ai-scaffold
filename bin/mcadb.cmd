@@ -25,6 +25,7 @@ if "%~1"=="" (
 )
 exit /b %EC%
 ###PSCODE###
+
 # =====================================================================
 #  mcadb PowerShell core (UTF-8, written with BOM by the cmd bootstrap)
 # =====================================================================
@@ -51,6 +52,8 @@ function Show-Help {
         '  mcadb [-s <id>] shot [-o <file>]          截图 PNG (GET /api/screen/shot)',
         '  mcadb [-s <id>] ui                        当前界面 (GET /api/screen/ui)',
         '  mcadb [-s <id>] control [ai|human]        读/写接管状态 (GET|POST /api/control)',
+        '  mcadb launch [--project <目录>] [--port <n>]  拿窗口槽并起客户端（详见 mcadb launch --help）',
+        '  mcadb stop [--project <目录>] [--port <n>]    停掉 launch 起的客户端并还槽（详见 mcadb stop --help）',
         '',
         '选项:',
         '  -s, --serial <id>   指定实例（单实例可省略，多实例必须指定）',
@@ -165,6 +168,597 @@ function Resolve-Instance([string]$WantId) {
         exit 1
     }
     return $list[0]
+}
+
+# =====================================================================
+#  mcadb launch / mcadb stop
+# =====================================================================
+#  为什么要这么写：
+#   - ./gradlew runClient -Dxxx 只进 Gradle 自己的 JVM，进不了 Minecraft 客户端 JVM；
+#     唯一不依赖 Gradle 的传参方式就是改 run/config/aiscaffold-common.toml 的 [http] port。
+#   - 全机只有一个 visual 窗口槽；launch 先拿槽再起客户端，槽被占就排队/超时退出，
+#     绝不在别人跑客户端时再起第二个。
+#   - stop 只按启动记录里的精确 PID 杀，且复核命令行含 net.minecraft.client.main.Main；
+#     不做任何命令行模糊匹配批量杀进程。
+# =====================================================================
+
+function Show-LaunchHelp {
+    $lines = @(
+        'mcadb launch - 拿窗口槽并启动 Minecraft 客户端（一条指令，起来就占住槽）',
+        '',
+        '用法:',
+        '  mcadb launch [--project <目录>] [--port <n>] [--hold <分钟>]',
+        '               [--timeout <秒>] [--no-gate] [--gate <mcgate.cmd>] [--wait]',
+        '',
+        '选项:',
+        '  --project <dir>    Gradle 项目目录（省略时从当前目录向上找 gradlew.bat + build.gradle）',
+        '  --port <n>         客户端 HTTP 端口，写进 <project>/run/config/aiscaffold-common.toml',
+        '  --hold <分钟>      窗口槽最长占用分钟数（默认 180）',
+        '  --timeout <秒>     等窗口槽超时（默认 600）与等客户端就绪超时（默认 900）',
+        '  --no-gate          不拿窗口槽直接启动（危险：可能同开两个客户端互相拖帧）',
+        '  --gate <path>      指定 mcgate.cmd 路径（优先于 MCGATE_CMD / mcadb.json / PATH）',
+        '  --wait             前台守着：每 20 分钟 mcgate renew，客户端退出后 mcgate release',
+        '',
+        '默认行为（后台）：拿到槽 -> 起 gradlew runClient -> 等到 /api/health 返回 "ok":true ->',
+        '打印 {"ok":true,"already":false,"serial":"...","port":...,"pid":...}，客户端继续在后台跑。',
+        '',
+        '退出码: 0 成功 / 1 参数错误或找不到项目 / 4 窗口槽被占 / 5 客户端没就绪',
+        '启动记录: <project>/run/.mcadb-launch.json（stop 据此精确 PID 收尾）'
+    )
+    foreach ($l in $lines) { [Console]::Out.WriteLine($l) }
+}
+
+function Show-StopHelp {
+    $lines = @(
+        'mcadb stop - 停掉 mcadb launch 起的客户端并还窗口槽（只杀启动记录里的精确 PID）',
+        '',
+        '用法:',
+        '  mcadb stop [--project <目录>] [--port <n>] [--keep-gate]',
+        '',
+        '选项:',
+        '  --project <dir>    Gradle 项目目录（省略时从当前目录向上找 gradlew.bat + build.gradle）',
+        '  --port <n>         启动记录里的端口（多条记录时用来挑；仅一条时可省略）',
+        '  --keep-gate        只杀客户端，不释放窗口槽',
+        '',
+        '只杀「启动记录里的 PID 且命令行含 net.minecraft.client.main.Main」的进程；',
+        '不满足（进程已死 / PID 被复用）时只删记录并还槽，不动任何进程。',
+        '',
+        '退出码: 0 成功或记录已失效 / 1 没有启动记录或参数错误'
+    )
+    foreach ($l in $lines) { [Console]::Out.WriteLine($l) }
+}
+
+# ---- 路径 / 进程 / HTTP 小工具 ---------------------------------------
+
+function Get-FullPath([string]$p) {
+    if ([string]::IsNullOrWhiteSpace($p)) { return $null }
+    try {
+        $q = $p.Trim().Trim('"')
+        if ($q -match '^~') { $q = $q -replace '^~', [regex]::Escape($env:USERPROFILE) }
+        return [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($q))
+    } catch { return $null }
+}
+
+function Resolve-ProjectDir([string]$Given) {
+    if (-not [string]::IsNullOrWhiteSpace($Given)) {
+        $p = Get-FullPath $Given
+        if (-not $p) { Err "mcadb: 无效的 --project 路径: $Given"; exit 1 }
+        if (-not (Test-Path -LiteralPath $p)) { Err "mcadb: 目录不存在: $p"; exit 1 }
+        return $p
+    }
+    $start = (Get-Location).Path
+    $cur = $start
+    while ($true) {
+        if ((Test-Path -LiteralPath (Join-Path $cur 'gradlew.bat')) -and
+            (Test-Path -LiteralPath (Join-Path $cur 'build.gradle'))) { return $cur }
+        $parent = Split-Path -Parent $cur
+        if (-not $parent -or $parent -eq $cur) { break }
+        $cur = $parent
+    }
+    Err "not a gradle project: $start"
+    exit 1
+}
+
+function Test-ProcessAlive([int]$ProcId) {
+    if ($ProcId -le 0) { return $false }
+    try { $null = Get-Process -Id $ProcId -ErrorAction Stop; return $true } catch { return $false }
+}
+
+function Get-ProcessCommandLine([int]$ProcId) {
+    try {
+        $p = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcId" -ErrorAction Stop
+        if ($p -and $p.CommandLine) { return [string]$p.CommandLine }
+    } catch { }
+    return ''
+}
+
+function Test-Health([int]$Port) {
+    if ($Port -lt 1 -or $Port -gt 65535) { return $false }
+    $curlArgs = @('-s', '-S', '--max-time', '3')
+    if ($script:Token) { $curlArgs += @('-H', "X-Scaffold-Token: $($script:Token)") }
+    $curlArgs += "http://127.0.0.1:$Port/api/health"
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'SilentlyContinue'
+    try {
+        $out = & curl.exe @curlArgs 2>$null
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prev }
+    if ($code -ne 0 -or $null -eq $out) { return $false }
+    $body = ($out -join "`n")
+    if ([string]::IsNullOrWhiteSpace($body)) { return $false }
+    try { $obj = $body | ConvertFrom-Json } catch { return $false }
+    if ($null -eq $obj) { return $false }
+    if (-not ($obj.PSObject.Properties.Name -contains 'ok')) { return $false }
+    return ($obj.ok -eq $true)
+}
+
+function ConvertTo-PortNumber([string]$s, [string]$who) {
+    $n = 0
+    if (-not [int]::TryParse($s, [ref]$n) -or $n -lt 1 -or $n -gt 65535) {
+        Err "${who}: 端口必须是 1-65535 的整数（收到 '$s'）"
+        exit 1
+    }
+    return $n
+}
+
+# ---- 配置文件读写（只碰 [http] 段的那几行） --------------------------
+
+function Read-TextFile {
+    param([string]$Path)
+    $res = [PSCustomObject]@{ Exists = $false; Bom = $false; Text = '' }
+    if (-not (Test-Path -LiteralPath $Path)) { return $res }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $res.Exists = $true
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        $res.Bom = $true
+        $res.Text = [Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3)
+    } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        $res.Text = [Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+    } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+        $res.Text = [Text.Encoding]::BigEndianUnicode.GetString($bytes, 2, $bytes.Length - 2)
+    } else {
+        $res.Text = [Text.Encoding]::UTF8.GetString($bytes)
+    }
+    return $res
+}
+
+function Write-TextFileAtomic {
+    param([string]$Path, [string]$Text, [bool]$Bom = $false)
+    $dir = [IO.Path]::GetDirectoryName($Path)
+    if (-not [IO.Directory]::Exists($dir)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
+    $enc = New-Object Text.UTF8Encoding($Bom)
+    $tmp = [IO.Path]::Combine($dir, ('.tmp-' + [guid]::NewGuid().ToString('N') + '.tmp'))
+    [IO.File]::WriteAllText($tmp, $Text, $enc)
+    if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
+    [IO.File]::Move($tmp, $Path)
+}
+
+function Split-KeepEol([string]$Text) {
+    $items = @()
+    if ([string]::IsNullOrEmpty($Text)) { return @() }
+    foreach ($m in [regex]::Matches($Text, '[^\r\n]*(?:\r\n|\n|\r)?')) {
+        if ($m.Length -eq 0) { continue }
+        $items += $m.Value
+    }
+    return $items
+}
+
+function Get-LineBody([string]$piece) {
+    return ($piece -replace '(\r\n|\n|\r)$', '')
+}
+
+function Get-ConfigString([string]$Path, [string]$Key) {
+    $info = Read-TextFile $Path
+    if (-not $info.Exists) { return $null }
+    $inHttp = $false
+    $pat = '^\s*' + [regex]::Escape($Key) + '\s*=\s*(.*)$'
+    foreach ($piece in @(Split-KeepEol $info.Text)) {
+        $body = Get-LineBody $piece
+        if ($body -match '^\s*\[([^\]]+)\]') { $inHttp = ($Matches[1].Trim() -eq 'http'); continue }
+        if ($inHttp -and $body -match $pat) {
+            $v = $Matches[1].Trim()
+            if ($v.Length -ge 2 -and $v.StartsWith('"') -and $v.EndsWith('"')) { $v = $v.Substring(1, $v.Length - 2) }
+            return $v
+        }
+    }
+    return $null
+}
+function Get-ConfigPort([string]$Path) {
+    $info = Read-TextFile $Path
+    if (-not $info.Exists) { return $null }
+    $inHttp = $false
+    foreach ($piece in @(Split-KeepEol $info.Text)) {
+        $body = Get-LineBody $piece
+        if ($body -match '^\s*\[([^\]]+)\]') {
+            $inHttp = ($Matches[1].Trim() -eq 'http')
+            continue
+        }
+        if ($inHttp -and $body -match '^\s*port\s*=\s*([0-9]+)') { return [int]$Matches[1] }
+    }
+    return $null
+}
+
+function Replace-TomlValue([string]$piece, [string]$key, [string]$value) {
+    $body = Get-LineBody $piece
+    $eol = $piece.Substring($body.Length)
+    $m = [regex]::Match($body, '^(?<pre>\s*' + [regex]::Escape($key) + '\s*=\s*)(?<val>[^#\r\n]*?)(?<post>\s*(?:#.*)?)$')
+    if (-not $m.Success) { return $piece }
+    if ($m.Groups['val'].Value.Trim() -eq $value) { return $piece }
+    return $m.Groups['pre'].Value + $value + $m.Groups['post'].Value + $eol
+}
+
+function Set-ConfigPort([string]$Path, [int]$Port) {
+    $info = Read-TextFile $Path
+    $eol = "`r`n"
+    if ($info.Exists) {
+        if ($info.Text.Contains("`r`n")) { $eol = "`r`n" }
+        elseif ($info.Text.Contains("`n")) { $eol = "`n" }
+        elseif ($info.Text.Contains("`r")) { $eol = "`r" }
+    }
+    if (-not $info.Exists) {
+        $text = '[http]' + $eol + 'enabled = true' + $eol + 'port = ' + $Port + $eol
+        Write-TextFileAtomic -Path $Path -Text $text -Bom $false
+        return
+    }
+    $pieces = @(Split-KeepEol $info.Text)
+    $httpHeader = -1; $portIdx = -1; $enabledIdx = -1; $inHttp = $false
+    for ($k = 0; $k -lt $pieces.Count; $k++) {
+        $body = Get-LineBody $pieces[$k]
+        if ($body -match '^\s*\[([^\]]+)\]') {
+            $inHttp = ($Matches[1].Trim() -eq 'http')
+            if ($inHttp) { $httpHeader = $k }
+            continue
+        }
+        if (-not $inHttp) { continue }
+        if ($portIdx -lt 0 -and $body -match '^\s*port\s*=') { $portIdx = $k; continue }
+        if ($enabledIdx -lt 0 -and $body -match '^\s*enabled\s*=') { $enabledIdx = $k; continue }
+    }
+    if ($httpHeader -lt 0) {
+        # 没有 [http] 段：整份文件一字不动，只在尾部追加一个新段
+        $textOut = $info.Text
+        if ($textOut.Length -gt 0 -and -not ($textOut.EndsWith("`r`n") -or $textOut.EndsWith("`n") -or $textOut.EndsWith("`r"))) { $textOut += $eol }
+        if ($textOut.Length -gt 0) { $textOut += $eol }
+        $textOut += '[http]' + $eol + 'enabled = true' + $eol + 'port = ' + $Port + $eol
+        Write-TextFileAtomic -Path $Path -Text $textOut -Bom $info.Bom
+        return
+    }
+    $newPieces = @()
+    for ($k = 0; $k -lt $pieces.Count; $k++) {
+        $piece = $pieces[$k]
+        if ($k -eq $portIdx) { $piece = Replace-TomlValue $piece 'port' ([string]$Port) }
+        elseif ($k -eq $enabledIdx) { $piece = Replace-TomlValue $piece 'enabled' 'true' }
+        $newPieces += $piece
+    }
+    if ($portIdx -lt 0) {
+        $headerPiece = [string]$newPieces[$httpHeader]
+        $headerBody = Get-LineBody $headerPiece
+        if ($headerPiece.Length -eq $headerBody.Length) { $newPieces[$httpHeader] = $headerPiece + $eol }
+        $newPieces = @($newPieces[0..$httpHeader]) + @('port = ' + $Port + $eol) + @($newPieces[($httpHeader + 1)..($newPieces.Count - 1)])
+    }
+    if ($enabledIdx -lt 0) {
+        $headerPiece = [string]$newPieces[$httpHeader]
+        $headerBody = Get-LineBody $headerPiece
+        if ($headerPiece.Length -eq $headerBody.Length) { $newPieces[$httpHeader] = $headerPiece + $eol }
+        $newPieces = @($newPieces[0..$httpHeader]) + @('enabled = true' + $eol) + @($newPieces[($httpHeader + 1)..($newPieces.Count - 1)])
+    }
+    Write-TextFileAtomic -Path $Path -Text ($newPieces -join '') -Bom $info.Bom
+}
+
+# ---- 窗口槽 / 启动记录 ------------------------------------------------
+
+function Find-Mcgate([string]$Override) {
+    $cands = @()
+    if (-not [string]::IsNullOrWhiteSpace($Override)) { $cands += $Override }
+    if (-not [string]::IsNullOrWhiteSpace($env:MCGATE_CMD)) { $cands += $env:MCGATE_CMD }
+    $cfg = Join-Path (Split-Path -Parent (Get-RegPath)) 'mcadb.json'
+    if (Test-Path -LiteralPath $cfg) {
+        try {
+            $j = (Read-TextFile $cfg).Text | ConvertFrom-Json
+            if ($j -and ($j.PSObject.Properties.Name -contains 'gate') -and $j.gate) { $cands += [string]$j.gate }
+        } catch { }
+    }
+    foreach ($name in @('mcgate.cmd', 'mcgate')) {
+        $g = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($g) { $cands += $g.Source }
+    }
+    foreach ($c in $cands) {
+        if ([string]::IsNullOrWhiteSpace($c)) { continue }
+        $p = Get-FullPath $c
+        if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+    }
+    return $null
+}
+
+function Invoke-Mcgate([string]$Exe, [string[]]$Arguments) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Exe @Arguments 2>&1
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prev }
+    $lines = @()
+    if ($null -ne $out) { foreach ($o in $out) { $lines += [string]$o } }
+    return [PSCustomObject]@{ Code = $code; Lines = $lines; Text = ($lines -join "`n") }
+}
+
+function Invoke-GateRelease([string]$Holder, [string]$GateOverride) {
+    if ([string]::IsNullOrWhiteSpace($Holder)) { return }
+    $gate = Find-Mcgate $GateOverride
+    if (-not $gate) {
+        Err "warn: no mcgate found, cannot release window slot for holder '$Holder'"
+        return
+    }
+    $r = Invoke-Mcgate $gate @('release', '--holder', $Holder, '--kind', 'visual')
+    if ($r.Code -ne 0) { Err "warn: mcgate release failed (exit $($r.Code)): $($r.Text)" }
+}
+
+function Read-LaunchRecord([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try {
+        $raw = (Read-TextFile $Path).Text
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        return ($raw | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+function Write-LaunchRecord([string]$Path, $Record) {
+    $json = $Record | ConvertTo-Json -Depth 10
+    $json = [regex]::Replace($json, '\\u([0-9a-fA-F]{4})', { param($m) [char][int]('0x' + $m.Groups[1].Value) })
+    Write-TextFileAtomic -Path $Path -Text ($json + "`r`n") -Bom $false
+}
+
+function Test-RecordGateUsed($rec) {
+    if ($null -eq $rec) { return $false }
+    if (-not ($rec.PSObject.Properties.Name -contains 'gate')) { return $true }
+    if ($rec.gate -eq $false) { return $false }
+    if ([string]$rec.gate -eq 'false') { return $false }
+    return $true
+}
+
+# ---- launch -----------------------------------------------------------
+
+function Invoke-Launch([string[]]$Arguments) {
+    $opt = @{
+        Project = $null; Port = 0; Hold = 180; Timeout = 0; NoGate = $false; Gate = $null; Wait = $false
+    }
+    $k = 0
+    while ($k -lt $Arguments.Count) {
+        $a = [string]$Arguments[$k]
+        if ($a -eq '-h' -or $a -eq '--help' -or $a -eq '-?') { Show-LaunchHelp; exit 0 }
+        elseif ($a -eq '--project') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --project 缺少参数'; exit 1 }; $opt.Project = [string]$Arguments[$k] }
+        elseif ($a -like '--project=*') { $opt.Project = $a.Substring(10) }
+        elseif ($a -eq '--port') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --port 缺少参数'; exit 1 }; $opt.Port = ConvertTo-PortNumber $Arguments[$k] 'mcadb launch' }
+        elseif ($a -like '--port=*') { $opt.Port = ConvertTo-PortNumber $a.Substring(7) 'mcadb launch' }
+        elseif ($a -eq '--hold') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --hold 缺少参数'; exit 1 }; $opt.Hold = [int]$Arguments[$k] }
+        elseif ($a -like '--hold=*') { $opt.Hold = [int]$a.Substring(7) }
+        elseif ($a -eq '--timeout') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --timeout 缺少参数'; exit 1 }; $opt.Timeout = [int]$Arguments[$k] }
+        elseif ($a -like '--timeout=*') { $opt.Timeout = [int]$a.Substring(10) }
+        elseif ($a -eq '--no-gate') { $opt.NoGate = $true }
+        elseif ($a -eq '--gate') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --gate 缺少参数'; exit 1 }; $opt.Gate = [string]$Arguments[$k] }
+        elseif ($a -like '--gate=*') { $opt.Gate = $a.Substring(7) }
+        elseif ($a -eq '--wait') { $opt.Wait = $true }
+        else { Err "mcadb launch: 未知参数: $a"; exit 1 }
+        $k++
+    }
+    if ($opt.Hold -lt 1) { $opt.Hold = 1 }
+    if ($opt.Hold -gt 180) { $opt.Hold = 180 }
+    if ($opt.Timeout -lt 0) { $opt.Timeout = 0 }
+
+    $project = Resolve-ProjectDir $opt.Project
+    $runDir = Join-Path $project 'run'
+    $recPath = Join-Path $runDir '.mcadb-launch.json'
+    $configPath = Join-Path $runDir 'config\aiscaffold-common.toml'
+    # 配置里配了 token 的话，/api/health 也要带 token，否则永远等不到就绪
+    if (-not $script:Token) {
+        $cfgToken = Get-ConfigString $configPath 'token'
+        if ($cfgToken) { $script:Token = [string]$cfgToken }
+    }
+    # ---- 2) 幂等：同一活实例 + 真 healthy 就不再起第二个
+    $rec = Read-LaunchRecord $recPath
+    if ($null -ne $rec) {
+        $rPid = 0; [void][int]::TryParse([string]$rec.pid, [ref]$rPid)
+        $rPort = 0; [void][int]::TryParse([string]$rec.port, [ref]$rPort)
+        if ($rPid -gt 0 -and (Test-ProcessAlive $rPid) -and $rPort -gt 0 -and (Test-Health $rPort)) {
+            if ($opt.Port -gt 0 -and $opt.Port -ne $rPort) {
+                Err "ignoring --port $($opt.Port): an instance is already running on $rPort"
+            }
+            Out-Json ([ordered]@{ ok = $true; already = $true; serial = [string]$rec.serial; port = $rPort; pid = $rPid })
+            exit 0
+        }
+    }
+
+    # ---- 3) 定端口：--port > 配置 [http] port > 25599
+    $configPort = Get-ConfigPort $configPath
+    $port = 25599
+    if ($null -ne $configPort -and [int]$configPort -gt 0) { $port = [int]$configPort }
+    if ($opt.Port -gt 0) { $port = [int]$opt.Port }
+
+    # ---- 4) 写端口：只在 --port 给了且与现有值不同时动文件
+    if ($opt.Port -gt 0 -and ($null -eq $configPort -or [int]$configPort -ne [int]$opt.Port)) {
+        Set-ConfigPort $configPath $opt.Port
+    }
+
+    $holder = 'mcadb:' + (Split-Path -Leaf $project)
+    $gateAcquired = $false
+    $gatePath = $null
+    $keepGate = $false
+    $gateTimeout = 600
+    $readyTimeout = 900
+    if ($opt.Timeout -gt 0) { $gateTimeout = [int]$opt.Timeout; $readyTimeout = [int]$opt.Timeout }
+
+    try {
+        # ---- 5) 拿窗口槽
+        if (-not $opt.NoGate) {
+            $gatePath = Find-Mcgate $opt.Gate
+            if (-not $gatePath) {
+                Err 'warn: no mcgate found, launching without a window slot'
+            } else {
+                $r = Invoke-Mcgate $gatePath @('acquire', '--holder', $holder, '--kind', 'visual', '--hold', [string]$opt.Hold, '--timeout', [string]$gateTimeout, '--run-dir', $runDir)
+                if ($r.Code -eq 2) {
+                    $timeoutLine = @($r.Lines | Where-Object { $_ -match '^TIMEOUT' }) | Select-Object -First 1
+                    if (-not $timeoutLine) { $timeoutLine = $r.Text }
+                    Err ('gate busy: ' + $timeoutLine)
+                    exit 4
+                }
+                if ($r.Code -ne 0) {
+                    Err ("mcadb launch: mcgate acquire 失败（退出码 $($r.Code)）: " + $r.Text)
+                    exit 1
+                }
+                $gateAcquired = $true
+            }
+        }
+
+        # ---- 6) 起客户端（后台）
+        if (-not [IO.Directory]::Exists($runDir)) { [IO.Directory]::CreateDirectory($runDir) | Out-Null }
+        $gradlew = Join-Path $project 'gradlew.bat'
+        if (-not (Test-Path -LiteralPath $gradlew)) { Err "mcadb launch: 找不到 $gradlew"; exit 1 }
+        $logPath = Join-Path $runDir 'mcadb-launch.log'
+        $errLogPath = Join-Path $runDir 'mcadb-launch.err.log'
+        # 用 ShellExecute 起 cmd /c，让客户端进程完全不继承本进程的 stdout/stderr 句柄。
+        # 否则 `mcadb launch | jq` 这类管道调用会一直等不到 EOF（客户端把管道写端带走了）。
+        $comspec = $env:ComSpec
+        if (-not $comspec) { $comspec = Join-Path $env:SystemRoot 'System32\cmd.exe' }
+        $clientCmd = '/c ""' + $gradlew + '" runClient --console=plain > "' + $logPath + '" 2> "' + $errLogPath + '""'
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $comspec
+        $psi.Arguments = $clientCmd
+        $psi.WorkingDirectory = $project
+        $psi.UseShellExecute = $true
+        $psi.WindowStyle = 'Hidden'
+        $client = [System.Diagnostics.Process]::Start($psi)
+
+        # ---- 7) 等 /api/health 真的 ok
+        $deadline = [datetime]::UtcNow.AddSeconds($readyTimeout)
+        $ready = $false
+        while ([datetime]::UtcNow -lt $deadline) {
+            if (Test-Health $port) { $ready = $true; break }
+            Start-Sleep -Seconds 3
+        }
+        if (-not $ready) {
+            Err "client did not become ready in ${readyTimeout}s, see run/mcadb-launch.log"
+            exit 5
+        }
+
+        # ---- 8) 从注册表找这条实例，写启动记录
+        $hit = $null
+        $regDeadline = [datetime]::UtcNow.AddSeconds(15)
+        while ([datetime]::UtcNow -lt $regDeadline) {
+            $hit = @(Get-Instances) | Where-Object { [string]$_.port -eq [string]$port } | Select-Object -First 1
+            if ($hit) { break }
+            Start-Sleep -Seconds 1
+        }
+        if (-not $hit) {
+            Err "client is healthy on port $port but did not register in instances.json"
+            exit 5
+        }
+        $clientPid = 0
+        [void][int]::TryParse([string]$hit.pid, [ref]$clientPid)
+        $record = [ordered]@{
+            project = $project
+            port = $port
+            serial = [string]$hit.id
+            pid = $clientPid
+            holder = $holder
+            startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            gate = [bool]$gateAcquired
+            gatePath = [string]$gatePath
+        }
+        Write-LaunchRecord $recPath $record
+        Out-Json ([ordered]@{ ok = $true; already = $false; serial = [string]$hit.id; port = $port; pid = $clientPid })
+
+        if ($opt.Wait) {
+            # 前台守着：每 20 分钟续一次槽，客户端进程消失就还槽退出
+            $nextRenew = [datetime]::UtcNow.AddMinutes(20)
+            while (Test-ProcessAlive $clientPid) {
+                Start-Sleep -Seconds 15
+                if ([datetime]::UtcNow -ge $nextRenew) {
+                    if ($gateAcquired -and $gatePath) {
+                        $null = Invoke-Mcgate $gatePath @('renew', '--holder', $holder, '--hold', [string]$opt.Hold)
+                    }
+                    $nextRenew = [datetime]::UtcNow.AddMinutes(20)
+                }
+            }
+            [Console]::Out.WriteLine("client exited: $clientPid")
+            exit 0
+        }
+        $keepGate = $true
+        exit 0
+    } finally {
+        if ($gateAcquired -and -not $keepGate) {
+            Invoke-GateRelease $holder $gatePath
+        }
+    }
+}
+
+# ---- stop -------------------------------------------------------------
+
+function Invoke-Stop([string[]]$Arguments) {
+    $opt = @{ Project = $null; Port = 0; KeepGate = $false }
+    $k = 0
+    while ($k -lt $Arguments.Count) {
+        $a = [string]$Arguments[$k]
+        if ($a -eq '-h' -or $a -eq '--help' -or $a -eq '-?') { Show-StopHelp; exit 0 }
+        elseif ($a -eq '--project') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb stop: --project 缺少参数'; exit 1 }; $opt.Project = [string]$Arguments[$k] }
+        elseif ($a -like '--project=*') { $opt.Project = $a.Substring(10) }
+        elseif ($a -eq '--port') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb stop: --port 缺少参数'; exit 1 }; $opt.Port = ConvertTo-PortNumber $Arguments[$k] 'mcadb stop' }
+        elseif ($a -like '--port=*') { $opt.Port = ConvertTo-PortNumber $a.Substring(7) 'mcadb stop' }
+        elseif ($a -eq '--keep-gate') { $opt.KeepGate = $true }
+        else { Err "mcadb stop: 未知参数: $a"; exit 1 }
+        $k++
+    }
+
+    $project = Resolve-ProjectDir $opt.Project
+    $recPath = Join-Path (Join-Path $project 'run') '.mcadb-launch.json'
+    $rec = Read-LaunchRecord $recPath
+    if ($null -eq $rec) { Err "no launch record for $project"; exit 1 }
+    $rPid = 0; [void][int]::TryParse([string]$rec.pid, [ref]$rPid)
+    $rPort = 0; [void][int]::TryParse([string]$rec.port, [ref]$rPort)
+    if ($opt.Port -gt 0 -and $rPort -gt 0 -and $opt.Port -ne $rPort) {
+        Err "no launch record for $project (port $($opt.Port))"
+        exit 1
+    }
+    $holder = [string]$rec.holder
+    $gateUsed = Test-RecordGateUsed $rec
+    $gatePath = [string]$rec.gatePath
+    if (-not $gatePath) { $gatePath = Find-Mcgate $null }
+    $alive = ($rPid -gt 0 -and (Test-ProcessAlive $rPid))
+    $isClient = $false
+    if ($alive) {
+        $cmdline = Get-ProcessCommandLine $rPid
+        if ($cmdline -match 'net\.minecraft\.client\.main\.Main') { $isClient = $true }
+    }
+    if (-not ($alive -and $isClient)) {
+        # 进程已死 / PID 被复用：只清记录，绝不杀任何进程
+        Remove-Item -LiteralPath $recPath -Force -ErrorAction SilentlyContinue
+        if ($gateUsed -and -not $opt.KeepGate) { Invoke-GateRelease $holder $gatePath }
+        [Console]::Out.WriteLine('stale launch record removed')
+        exit 0
+    }
+    Stop-Process -Id $rPid -Force -ErrorAction Stop
+    $deadline = [datetime]::UtcNow.AddSeconds(10)
+    while ((Test-ProcessAlive $rPid) -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    Remove-Item -LiteralPath $recPath -Force -ErrorAction SilentlyContinue
+    if ($gateUsed -and -not $opt.KeepGate) { Invoke-GateRelease $holder $gatePath }
+    Out-Json ([ordered]@{ ok = $true; stopped = $rPid })
+    exit 0
+}
+
+# ---------------------------------------------------------------- launch/stop 直通
+# 这两个子命令自己解析参数（含 --help），必须在通用参数解析器之前分流，
+# 否则 `mcadb launch --help` 会被通用解析器先当成全局帮助吃掉。
+if ($args.Count -ge 1) {
+    $firstArg = [string]$args[0]
+    if ($firstArg -eq 'launch' -or $firstArg -eq 'stop') {
+        $subArgs = @()
+        if ($args.Count -gt 1) { $subArgs = @($args[1..($args.Count - 1)]) }
+        try {
+            if ($firstArg -eq 'launch') { Invoke-Launch $subArgs } else { Invoke-Stop $subArgs }
+        } catch {
+            Err "mcadb: $($_.Exception.Message)"
+            exit 2
+        }
+        exit 1
+    }
 }
 
 # ---------------------------------------------------------------- 参数解析

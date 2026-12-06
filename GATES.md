@@ -236,6 +236,163 @@
   - EXPECT: 窗口正常启动并打印帮助，中文标题/用法不出现「豆腐块」或问号乱码；无参双击时窗口以 `pause` 停留不秒关；帮助列出 8 个子命令与退出码说明，退出码 0
   - CWD: .
 
+## mcadb launch / stop（一条指令起客户端并占住窗口槽）
+
+清单：`bin/mcadb.cmd launch` 把「拿窗口闸（`mcgate acquire`）」和「起 `gradlew runClient`」焊成一条指令——拿槽 → 起客户端 → 等 `/api/health` 回 `"ok": true` → 打一行 JSON 退出，客户端继续在后台跑；`stop` 只按启动记录 `run/.mcadb-launch.json` 里的 PID 精确收尾并还槽。端口走 `run/config/aiscaffold-common.toml`（`./gradlew runClient -Dfoo=bar` 只进 Gradle 自己的 JVM，改配置文件是唯一不依赖 Gradle 的传参方式），只改 `[http]` 段里 `port =` 那一行、写临时文件再原子改名，其它字节一律照抄。幂等：记录里的 PID 活着、且该端口 `/api/health` 真回 `ok` 时不再起第二个（`--port` 与记录端口不同只 warning，照样复用）。退出码补充：`0` 成功（含 `"already":true`）、`1` 参数错或无启动记录、`4` 窗口槽被占（超时，一个客户端都不起）、`5` 客户端就绪超时。拿到槽之后任何失败路径都先还槽再退（try/finally）。
+
+L1–L8 用假根假实例跑，不需要真客户端。夹具（Git Bash 里执行一次，只落 `%TEMP%/mcadb-gates`）：
+
+```bash
+T="$(cygpath -u "${TEMP:-/tmp}")/mcadb-gates"; rm -rf "$T"; mkdir -p "$T"
+FAKE="$T/fake-client.ps1"
+cat > "$FAKE" <<'FAKE'
+param(
+  [Parameter(Mandatory=$true)][string]$ProjectDir,
+  [string]$Serial = 'Steve',
+  [string]$Marker = 'net.minecraft.client.main.Main'
+)
+$ErrorActionPreference = 'Stop'
+$runDir = Join-Path $ProjectDir 'run'
+if (-not (Test-Path $runDir)) { New-Item -ItemType Directory -Path $runDir -Force | Out-Null }
+$port = 25599
+$cfgToken = ''
+$cfg = Join-Path $runDir 'config\aiscaffold-common.toml'
+if (Test-Path $cfg) {
+  $inHttp = $false
+  foreach ($line in [IO.File]::ReadAllLines($cfg)) {
+    if ($line -match '^\s*\[([^\]]+)\]') { $inHttp = ($Matches[1].Trim() -eq 'http'); continue }
+    if ($inHttp -and $line -match '^\s*port\s*=\s*(\d+)') { $port = [int]$Matches[1]; continue }
+    if ($inHttp -and $line -match '^\s*token\s*=\s*"(.*)"') { $cfgToken = $Matches[1] }
+  }
+}
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+[IO.File]::WriteAllText((Join-Path $runDir 'aiscaffold-activity.txt'), [string]$now)
+$home2 = $env:AISCAFFOLD_HOME
+if (-not $home2) { $home2 = Join-Path $env:APPDATA 'aiscaffold' }
+if (-not (Test-Path $home2)) { New-Item -ItemType Directory -Path $home2 -Force | Out-Null }
+$regFile = Join-Path $home2 'instances.json'
+$list = @()
+if (Test-Path $regFile) {
+  try { $raw = [IO.File]::ReadAllText($regFile); if ($raw.Trim().Length -gt 0) { $list = @($raw | ConvertFrom-Json) } } catch { $list = @() }
+}
+$list = @($list | Where-Object { $_.id -and [string]$_.id -ne $Serial })
+$list += [PSCustomObject]@{ id = $Serial; port = $port; side = 'client'; world = 'FakeWorld'; player = $Serial; startedAt = $now; pid = $PID }
+[IO.File]::WriteAllText($regFile, (ConvertTo-Json -InputObject @($list) -Depth 5), (New-Object Text.UTF8Encoding($false)))
+Add-Content -LiteralPath (Join-Path $runDir 'fake-client-spawns.log') -Value ("pid=$PID port=$port marker=$Marker")
+$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $port)
+$listener.Start()
+while ($true) {
+  $tcp = $listener.AcceptTcpClient()
+  try {
+    $stream = $tcp.GetStream()
+    $stream.ReadTimeout = 3000
+    $buf = New-Object byte[] 4096
+    $n = $stream.Read($buf, 0, $buf.Length)
+    $reqText = [Text.Encoding]::UTF8.GetString($buf, 0, $n)
+    if ($cfgToken -and $reqText -notmatch ('X-Scaffold-Token:\s*' + [regex]::Escape($cfgToken))) {
+      $deny = '{"ok":false,"error":"unauthorized"}'
+      $r = "HTTP/1.1 403 Forbidden`r`nContent-Length: $([Text.Encoding]::UTF8.GetByteCount($deny))`r`nConnection: close`r`n`r`n" + $deny
+      $b = [Text.Encoding]::UTF8.GetBytes($r); $stream.Write($b, 0, $b.Length); $stream.Flush(); $tcp.Close(); continue
+    }
+    $body = '{"ok":true,"mod":"aiscaffold","version":"1.0.0","port":' + $port + ',"side":"client","world":true,"client":true,"instance":"' + $Serial + '","functions":0}'
+    $resp = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $([Text.Encoding]::UTF8.GetByteCount($body))`r`nConnection: close`r`n`r`n" + $body
+    $bytes = [Text.Encoding]::UTF8.GetBytes($resp)
+    $stream.Write($bytes, 0, $bytes.Length); $stream.Flush()
+  } catch { }
+  finally { $tcp.Close() }
+}
+FAKE
+mkproj() {  # $1=目录 $2=端口 $3=dead（gradlew 立刻退出，不装假客户端）
+  local d="$1" p="$2" dead="${3:-}"
+  mkdir -p "$d/run/config"
+  printf '[http]\r\nenabled = true\r\nport = %s\r\n' "$p" > "$d/run/config/aiscaffold-common.toml"
+  if [ "$dead" = "dead" ]; then
+    printf '@echo off\r\necho dead gradlew\r\nexit /b 0\r\n' > "$d/gradlew.bat"
+  else
+    printf '@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File "%s" -ProjectDir "%%~dp0." -Marker net.minecraft.client.main.Main\r\n' "$(cygpath -w "$FAKE")" > "$d/gradlew.bat"
+  fi
+  printf '// fake\r\n' > "$d/build.gradle"
+}
+TW="$(cygpath -w "$T")"
+GATE="$(cygpath -w 'C:\Users\Administrator\.orca\bots\bot\bin\mcgate.cmd')"   # 按本机实际路径改
+```
+
+- [ ] L1: launch / stop 的 --help 可用
+  - CHECK: `bin/mcadb.cmd launch --help`；`bin/mcadb.cmd stop --help`
+  - EXPECT: 两条都退出码 0，输出都含 `--project` 与 `--port`；`stop` 那条约写明 `--port` 只用来在多条记录里挑实例
+  - CWD: .
+
+- [ ] L2: 幂等——同一活实例连跑两次不起第二个
+  - CHECK: 先用夹具手起一个假客户端并写好启动记录，再连跑两次 launch：
+    ```bash
+    export AISCAFFOLD_HOME="$T/l2home"; rm -rf "$AISCAFFOLD_HOME"; mkdir -p "$AISCAFFOLD_HOME"
+    mkproj "$(cygpath -u "$TW/l2proj")" 25599
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$FAKE" -ProjectDir "$TW/l2proj" -Marker net.minecraft.client.main.Main &
+    sleep 3
+    CPID=$(powershell -NoProfile -Command "(Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like '*fake-client*' -and \$_.CommandLine -like '*l2proj*' } | Select-Object -First 1).ProcessId" | tr -d '\r')
+    printf '{"project":"%s","port":25599,"serial":"Steve","pid":%s,"holder":"mcadb:l2proj","startedAt":1,"gate":false}\r\n' "$(cygpath -m "$T/l2proj")" "$CPID" > "$T/l2proj/run/.mcadb-launch.json"
+    bin/mcadb.cmd launch --project "$TW/l2proj" --no-gate
+    bin/mcadb.cmd launch --project "$TW/l2proj" --no-gate
+    ```
+  - EXPECT: 两次都退出码 0、输出 `"already":  true` 且 `pid` 就是 `$CPID`；`run/fake-client-spawns.log` 仍只有 1 行，假客户端进程数不变（没起第二个）
+  - CWD: .
+
+- [ ] L3: 拿槽——launch 先 acquire 再起客户端
+  - CHECK:
+    ```bash
+    export AISCAFFOLD_HOME="$T/l3home"; rm -rf "$AISCAFFOLD_HOME"; mkdir -p "$AISCAFFOLD_HOME"
+    export MCGATE_ROOT="$T/l3gate"; rm -rf "$MCGATE_ROOT"; mkdir -p "$MCGATE_ROOT"; export MCGATE_CMD="$GATE"
+    mkproj "$(cygpath -u "$TW/l3proj")" 25599
+    mcgate status
+    bin/mcadb.cmd launch --project "$TW/l3proj" --timeout 40
+    cat "$MCGATE_ROOT/visual-1/owner.txt"
+    ```
+  - EXPECT: 跑前 `[visual-1] free`；launch 退出码 0 且 `"already": false`；`owner.txt` 里 `holder=mcadb:l3proj`、`kind=visual`、`rundir=` 指向 `...\l3proj\run`、`deadline=` 非空（默认 hold 180 分钟）；`bin/mcadb.cmd stop --project ...` 之后 `owner.txt` 消失、假客户端进程没了
+  - CWD: .
+
+- [ ] L4: 槽被占就不许起客户端
+  - CHECK:
+    ```bash
+    export AISCAFFOLD_HOME="$T/l4home"; rm -rf "$AISCAFFOLD_HOME"; mkdir -p "$AISCAFFOLD_HOME"
+    export MCGATE_ROOT="$T/l4gate"; rm -rf "$MCGATE_ROOT"; mkdir -p "$MCGATE_ROOT/visual-1"
+    printf 'holder=other-task\r\nkind=visual\r\npid=999999\r\nstart=%s\r\ndeadline=%s\r\nrundir=%s\r\n' \
+      "$(date '+%Y-%m-%dT%H:%M:%SZ')" "$(date -d '+30 minutes' '+%Y-%m-%dT%H:%M:%SZ')" "$TW/other" > "$MCGATE_ROOT/visual-1/owner.txt"
+    mkproj "$(cygpath -u "$TW/l4proj")" 25599
+    bin/mcadb.cmd launch --project "$TW/l4proj" --timeout 5
+    ```
+  - EXPECT: 退出码 4；stderr 一行 `gate busy: TIMEOUT ...`（带占槽者名字）；`$AISCAFFOLD_HOME/instances.json` 不存在；`run/` 下没有 `mcadb-launch.log`、没有 `fake-client-spawns.log`
+  - CWD: .
+
+- [ ] L5: 端口优先级 `--port` > 配置 `[http] port` > 25599
+  - CHECK: 配置写 `port = 25677`，先 `bin/mcadb.cmd launch --project "$TW/l5proj" --no-gate --timeout 30`，stop 后再 `bin/mcadb.cmd launch --project "$TW/l5proj" --port 25688 --no-gate --timeout 30`；两次都看 `run/.mcadb-launch.json` 的 `port`
+  - EXPECT: 第一次记录 `"port":  25677`；第二次 `"port":  25688` 且 `run/config/aiscaffold-common.toml` 里变成 `port = 25688`
+  - CWD: .
+
+- [ ] L6: 写端口只动一行
+  - CHECK: 预置带注释与 `[scheduler]` 段的配置 → `cp` 一份 → `bin/mcadb.cmd launch --project "$TW/l6proj" --port 25688 --no-gate --timeout 3` → `diff -u` 两份
+  - EXPECT: 退出码 5（`client did not become ready in 3s`）；diff 只有 `-port = 25602   # 旧端口` / `+port = 25688   # 旧端口` 一行，注释、`[scheduler]`、行尾空白全部原样，行尾仍是 CRLF
+  - CWD: .
+
+- [ ] L7: `--no-gate` 不碰窗口闸
+  - CHECK: `export MCGATE_ROOT="$T/l7gate"; mkdir -p "$MCGATE_ROOT"`，`bin/mcadb.cmd launch --project "$TW/l7proj" --no-gate --timeout 30`，然后 `ls -A "$MCGATE_ROOT"`
+  - EXPECT: 假根下没有任何槽目录（空）
+  - CWD: .
+
+- [ ] L8: stop 没记录时不动任何进程
+  - CHECK: 空目录 `$T/l8empty`，跑 `bin/mcadb.cmd stop --project "$TW/l8empty"`，跑前后各数一次 java/javaw 进程
+  - EXPECT: 退出码 1，stderr `no launch record for ...`，java/javaw 进程数前后相同
+  - CWD: .
+
+- [ ] L9: 真客户端起得来、停得掉、还得了槽（真机，要窗口槽 + 空闲内存 ≥3.5GB）
+  - CHECK: 先 `mcgate status` 确认 `[visual-1] free` 且没别的客户端在跑；然后 `bin/mcadb.cmd launch --project . --port 25621`；`bin/mcadb.cmd -s <serial> status`；`bin/mcadb.cmd stop --port 25621`；再 `mcgate status`
+  - EXPECT: launch 输出 `"ok": true`（`serial` 非空、`pid` 是客户端 java 进程）；`status` 查得到这台客户端（`screen.name` 有值）；stop 输出 `"ok": true` 与 `"stopped": <pid>`，之后 `mcgate status` 回到 `[visual-1] free`、`run/.mcadb-launch.json` 已删、`visual-1` 目录消失。注意：全新的 `run/` 目录第一次起客户端会停在辅助功能引导界面（`AccessibilityOnboardingScreen`），此时 `world` 为 `null` 是正常的，`mcadb -s <id> ui` + `mcadb -s <id> call client.tap '{"x":213,"y":224}'` 点掉 Continue 能到标题界面
+  - CWD: .
+
+- [ ] L10: 老命令不回退、文件编码不变
+  - CHECK: `bin/mcadb.cmd --help`；`bin/mcadb.cmd devices`；`file bin/mcadb.cmd`；`head -c 3 bin/mcadb.cmd | xxd`
+  - EXPECT: 帮助里原有 8 条子命令都在（外加 `launch` / `stop` 两条），退出码 0；`devices` 行为不变；`file` 报 `UTF-8 text, with CRLF line terminators`，`head -c 3` 不是 `ef bb bf`——**不能有 BOM**：带 BOM 时 cmd.exe 会把首行连 BOM 一起当命令名，报「不是内部或外部命令」
+  - CWD: .
+
 ## 开发性能模组档（P1–P5）
 
 开发环境的 `run*` 任务默认加载性能模组；`-PnoPerfMods` 一键关掉，回到纯净环境。
