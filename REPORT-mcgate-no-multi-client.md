@@ -1,6 +1,7 @@
 # 一次只留一个客户端：mcgate + mcadb 堵漏报告
 
-- 分支：`YuMo/mcgate-no-multi-client` → `main`（PR）
+- 分支：`YuMo/mcgate-no-multi-client` → `main`
+- PR：https://github.com/YuMo-233/mc-ai-scaffold/pull/5（工作树本地分支是 `YuMo-233/no-multi-client`，推的是同一个 commit）
 - 工作树分支（同一份 commit）：`YuMo-233/no-multi-client`
 - 改动文件：`bin/mcgate.ps1`、`bin/mcadb.cmd`、`bin/mcgate-selftest.ps1`、`README.md`、`GATES.md`、`REPORT-mcgate-no-multi-client.md`
 - 日期：2026-12-06
