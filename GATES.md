@@ -450,7 +450,7 @@ curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
 
 ## 三通道修复（Q1–Q7，Item #55）
 
-这三条缺陷是实测采出来的，不是推的：见 `REPORT-debugmap.md` §4.1/§4.2 与 `docs/debug_md/aiscaffold_debug.md`。
+这三条缺陷是实测采出来的，不是推的：见 `docs/reports/debug-map.md` §4.1/§4.2 与 `docs/debug_md/aiscaffold_debug.md`。
 
 1. `client.createWorld` 的 `name` 参数永远拿不到 —— `JsonUtil#readCallRequest` 把整个 body 当 args，
    紧接着 `HttpApiServer#handleCall` 又无条件 `args.remove("name")`，于是写在 `"args":{"name":…}` 里的名字也被删掉。
@@ -516,7 +516,7 @@ curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
 
 - [x] Q7: 两档各跑一遍，结果并列
   - CHECK: 上面 Q1–Q6 分别用默认档与 `./gradlew … -PnoPerfMods` 跑；红了先关开关复跑
-  - EXPECT: 两档结果并列写进 `REPORT-channel-fixes.md`；红了的条目两个结果都写，不许只写绿的那个
+  - EXPECT: 两档结果并列写进 `docs/reports/channel-fixes.md`；红了的条目两个结果都写，不许只写绿的那个
   - CWD: .
 
 ## 外部自绘界面接合成输入（R1，Item #57）
@@ -530,7 +530,7 @@ curl -s --ssl-no-revoke -o shot.png http://127.0.0.1:25599/api/screen/shot
   - EXPECT: 两次都返回 `mode:"hook"`（不是 `"screen"` / `"screen-event"` / `"world"`）；面板输入框出现文字、发出去后输入框清空并有回复；
     全屏扫点击（含顶部接管胶囊矩形）后 `AiControl` 的 `state` 恒为 `ai`，一次都不被夺权
   - 反向：不装 yumoai 时同一条命令返回非 `hook`，行为与以前一致
-  - 证据：`D:/app/yumoai/docs/evidence-item57/`、`D:/app/yumoai/REPORT-item57.md`
+  - 证据：`D:/app/yumoai/docs/evidence-item57/`、`D:/app/yumoai/docs/reports/item57-aui-input.md`
   - CWD: .
 
 ## HTTP 活动时间戳（G-ACT-1 ~ G-ACT-6，Item #85）
@@ -710,7 +710,7 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
 - [x] G-U6: `mcadb launch` 默认拒绝第二个客户端、`--no-gate` 必须先证明持槽
   - CHECK: 机器上真有客户端时跑 `mcadb launch --project <临时目录> --port 25777`；`mcadb launch --no-gate --project <临时目录>`；`mcadb launch --no-gate --gate-holder not-a-real-holder --project <临时目录>`
   - EXPECT: 第一条退出码 6，输出 `ERROR: another Minecraft client is already running (pid ..., gameDir ...)`，不拿槽不起客户端；第二条退出码 1，输出 `ERROR: --no-gate requires --gate-holder <holder> (the slot you already hold); or pass --force`；第三条退出码 6，输出 `ERROR: --no-gate refused: holder not-a-real-holder does not own the visual slot ...`，临时目录里不出现 `gradlew` / `mcadb-launch.log`
-  - 证据：见 `REPORT-mcgate-no-multi-client.md` 的 G-N3 手工记录（真机实测 34888 被拦下；`--force` 只走到「找不到 gradlew」就停，一个进程都没起）
+  - 证据：见 `docs/reports/mcgate-no-multi-client.md` 的 G-N3 手工记录（真机实测 34888 被拦下；`--force` 只走到「找不到 gradlew」就停，一个进程都没起）
   - CWD: .
 
 - [x] G-U7: 客户端和测试 JVM 分开数
@@ -721,5 +721,5 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
 
 - [x] G-U8: 仓库没被弄坏
   - CHECK: `sh ./gradlew build`；`git diff --stat`；`head -c 3 bin/mcgate.ps1 bin/mcgate-selftest.ps1 | od -An -tx1`；PR 的 CI
-  - EXPECT: `BUILD SUCCESSFUL`；diff 只出现 `bin/mcgate.ps1`、`bin/mcadb.cmd`、`bin/mcgate-selftest.ps1`、`README.md`、`GATES.md`、`REPORT-mcgate-no-multi-client.md`；两个 `.ps1` 前三字节 `ef bb bf`；CI 的 `build` 与 `windows-selftest` 两条全绿
+  - EXPECT: `BUILD SUCCESSFUL`；diff 只出现 `bin/mcgate.ps1`、`bin/mcadb.cmd`、`bin/mcgate-selftest.ps1`、`README.md`、`GATES.md`、`docs/reports/mcgate-no-multi-client.md`；两个 `.ps1` 前三字节 `ef bb bf`；CI 的 `build` 与 `windows-selftest` 两条全绿
   - CWD: .

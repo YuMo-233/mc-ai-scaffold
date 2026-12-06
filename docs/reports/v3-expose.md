@@ -21,7 +21,7 @@
 
 ## 二、build / runData
 
-`./gradlew build --console=plain` 末 20 行与 `./gradlew runData` 末 10 行同 `REPORT-v2-discovery.md` §二（同一轮，均 `BUILD SUCCESSFUL`，build 1s / runData 12s，exit=0）。jar：`build/libs/aiscaffold-1.0.0.jar`，185517 字节，`META-INF/jarjar/` 计数 0。
+`./gradlew build --console=plain` 末 20 行与 `./gradlew runData` 末 10 行同 `docs/reports/v2-discovery.md` §二（同一轮，均 `BUILD SUCCESSFUL`，build 1s / runData 12s，exit=0）。jar：`build/libs/aiscaffold-1.0.0.jar`，185517 字节，`META-INF/jarjar/` 计数 0。
 
 ---
 
@@ -106,7 +106,7 @@ WARN ... com.yumo233.aiscaffold.ScaffoldSelfTest.annotatedInstanceProbe 不是 s
 
 ### 三-5 G45 不回归
 
-`./gradlew build` ✅、`./gradlew runData` ✅、G1–G44 全绿（G1–G31 见 `REPORT.md`，G32–G40 见 `REPORT-v2-discovery.md`）。函数数：服务端 16（12 `mc.*` + 2 发现层 + 2 注解），客户端 28（14 `mc.*` + 12 `client.*` + 2 注解）。
+`./gradlew build` ✅、`./gradlew runData` ✅、G1–G44 全绿（G1–G31 见 `docs/reports/v1-implementation.md`，G32–G40 见 `docs/reports/v2-discovery.md`）。函数数：服务端 16（12 `mc.*` + 2 发现层 + 2 注解），客户端 28（14 `mc.*` + 12 `client.*` + 2 注解）。
 
 ---
 

@@ -1,3 +1,5 @@
+> 同一份报告，yumoai 与 mc-ai-scaffold 各存一份（硬链接）；改一边必须同步另一边，验收跑 diff 确认。
+
 # 调试地图交付报告（yumoai / mc-ai-scaffold）
 
 日期：2026-12-04。分支：`YuMo/debug-map`（两个仓库各一份）。

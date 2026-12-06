@@ -1,6 +1,6 @@
 # 三通道缺陷修复报告（Item #55）
 
-针对实测采出来的三条通道缺陷（`REPORT-debugmap.md` §4.1/§4.2、`docs/debug_md/aiscaffold_debug.md`）：
+针对实测采出来的三条通道缺陷（`docs/reports/debug-map.md` §4.1/§4.2、`docs/debug_md/aiscaffold_debug.md`）：
 
 | # | 缺陷 | 现象 |
 |---|---|---|
@@ -302,7 +302,7 @@ POST /api/input/text {"text":"aiscaffold vanilla"}
 | `src/main/java/com/yumo233/aiscaffold/client/InjectionHooks.java` | **新增** 自定义注入回调注册口（`Handler.text/click`，`register/unregister/handler`） |
 | `src/main/java/com/yumo233/aiscaffold/client/SelfDrawnTestScreen.java` | **新增** Q6 自绘界面替身（输入只走 `ScreenEvent`，`/api/state` 暴露读数） |
 | `GATES.md` | 末尾追加「三通道修复（Q1–Q7，Item #55）」整节（缺陷来龙去脉 + 每条门禁 + 两档实测结果表） |
-| `REPORT-channel-fixes.md` | 本报告 |
+| `docs/reports/channel-fixes.md` | 本报告 |
 
 没有改 `/api/` 路由集合（路径保持兼容）、没有改 `docs/adr/`、没有新增第三方依赖、没有往 jar 里塞 `META-INF/jarjar/`。
 `run/config/aiscaffold-common.toml` 的端口临时改成 25606 用于测试，属 `run/`（已被 gitignore），不进提交。
