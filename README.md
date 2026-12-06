@@ -82,6 +82,29 @@ bin\mcadb.cmd stop
 
 端口为什么写配置文件而不是命令行：`./gradlew runClient -Dfoo=bar` 只会把 `-D` 交给 Gradle 自己的 JVM，传不进游戏客户端；`run/config/aiscaffold-common.toml` 的 `[http] port` 是客户端自己读的，所以这是唯一不依赖 Gradle 的传参方式。
 
+## 坑位（机器级窗口锁）
+
+一台机器同时开两个 Minecraft 客户端会互相抢 GPU/CPU，帧数双双跳水。`mcgate` 就是机器级的「窗口坑位」锁：一个槽同一时间只允许一个客户端占着，第二个要么等，要么超时报错。
+
+仓库自带 `bin/mcgate.cmd`（包装 `bin/mcgate.ps1`），**clone 下来直接用**，不用安装、不用配环境变量：
+
+```bat
+REM 看当前谁占着槽
+bin\mcgate.cmd status
+
+REM 占一个窗口槽（最多 30 分钟，等不到就 2 分钟后超时）
+bin\mcgate.cmd acquire --holder my-test --kind visual --hold 30 --timeout 120
+
+REM 续期 / 还槽
+bin\mcgate.cmd renew --holder my-test --hold 30
+bin\mcgate.cmd release --holder my-test
+```
+
+- **状态目录**：默认 `%LOCALAPPDATA%\mc-dev-gate`，换机器自动跟着用户目录走；设了环境变量 `MCGATE_ROOT` 就以它为准；老机器上已经有 `<用户目录>\.mc-dev-gate` 的继续沿用旧目录（兼容，不用搬家）。
+- **槽数可调**：窗口槽默认 1 个（`--visual-slots N`），无头槽默认 2 个（`--headless-slots N`），例如 `bin\mcgate.cmd status --visual-slots 2 --headless-slots 3`。
+- **和 `mcadb` 的配合**：`bin\mcadb.cmd launch` 会优先找**同目录**的 `mcgate.cmd`，所以只要用仓库里的 `mcadb`，坑位自动生效，不用配 `--gate` 或 `MCGATE_CMD`。查找优先级：同目录 → `--gate` → `MCGATE_CMD` → `%APPDATA%\aiscaffold\mcadb.json` 的 `gate` → `PATH`。
+- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑六组断言（acquire/status/renew/release/空闲回收/坏 rundir），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑。
+
 ## 许可证
 
 本项目采用 **Apache License 2.0**，作者：郁子酱 (YuMo233)。完整条款见仓库根目录的 [`LICENSE`](LICENSE)。

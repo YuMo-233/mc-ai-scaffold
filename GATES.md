@@ -633,3 +633,43 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
   - CHECK: 看 `GATES.md` 本段与 `README.md` 的「鼠标接管与光标」一节
   - EXPECT: 两个文件都写了 `GET /api/input/cursor`（返回 `ok/x/y/grabbed/ai/state`）与 `POST /api/input/move`（参数 `x`、`y`，只移光标不点击），并说明 HUMAN 态也可用（不做 `requireAi` 闸门，方便人态对照与接管按钮点击）
   - CWD: .
+
+## 坑位 vendored（G-V1 ~ G-V7，Item #100）
+
+把机器级窗口锁 `mcgate` 打进仓库：`bin/mcgate.ps1` + `bin/mcgate.cmd` 原样搬入（只改根目录默认、槽数可调、帮助文本三处），`bin/mcadb.cmd` 的 `Find-Mcgate` 最高优先找同目录，新增 `bin/mcgate-selftest.ps1` 六组断言与 `windows-latest` CI job。分支 `YuMo-233/mcgate-vendored`。
+
+- [x] G-V1: 自检全过且不碰真实根
+  - CHECK: `powershell -NoProfile -ExecutionPolicy Bypass -File bin/mcgate-selftest.ps1`（在仓库根）
+  - EXPECT: 退出码 0，六条全过；日志里没有真实根目录路径（确认用临时假根）
+  - CWD: .
+
+- [x] G-V2: 模拟别人克隆的仓库
+  - CHECK: 把 `bin/` 复制到临时目录，清掉 `MCGATE_CMD`，PATH 去掉仓库与本机 gate，cd 进副本调 `mcgate.cmd status`；再用副本 `mcadb.cmd` 检查它解析到的是**副本旁边**的 mcgate
+  - EXPECT: 都能跑通，且解析到的是同目录那份（验证 `Find-Mcgate` 新优先级）
+  - CWD: .
+
+- [x] G-V3: 仓里只剩一处旧绝对路径
+  - CHECK: `grep -n 'C:\Users\Administrator' bin/mcgate.ps1 bin/mcadb.cmd`
+  - EXPECT: 只剩「旧根目录兼容检测」那一处，其余为空
+  - CWD: .
+
+- [x] G-V4: mcgate.ps1 带 UTF-8 BOM
+  - CHECK: `bin/mcgate.ps1` 前三字节
+  - EXPECT: `EF BB BF`（UTF-8 BOM 存在）
+  - CWD: .
+
+- [x] G-V5: mcadb 原有门禁回归
+  - CHECK: mcadb 原有门禁回归：help、无启动记录时 `stop`、重复 `launch` 的 `already:true`、启动记录读写
+  - EXPECT: 与改前一致（真机窗口类门禁由监工在真窗口补跑，不要求工人跑）
+  - CWD: .
+
+- [x] G-V6: 编译打包通过
+  - CHECK: `./gradlew build`
+  - EXPECT: `BUILD SUCCESSFUL`
+  - CWD: .
+
+- [x] G-V7: CI 的 windows job 通过
+  - CHECK: `gh run list -R YuMo-233/mc-ai-scaffold --limit 3` / 看 PR 的 checks
+  - EXPECT: 新增 windows job 通过
+  - CWD: .
+
