@@ -723,3 +723,102 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
   - CHECK: `sh ./gradlew build`；`git diff --stat`；`head -c 3 bin/mcgate.ps1 bin/mcgate-selftest.ps1 | od -An -tx1`；PR 的 CI
   - EXPECT: `BUILD SUCCESSFUL`；diff 只出现 `bin/mcgate.ps1`、`bin/mcadb.cmd`、`bin/mcgate-selftest.ps1`、`README.md`、`GATES.md`、`docs/reports/mcgate-no-multi-client.md`；两个 `.ps1` 前三字节 `ef bb bf`；CI 的 `build` 与 `windows-selftest` 两条全绿
   - CWD: .
+---
+
+## 文档归位门禁（G46 ~ G59，2026-12-06）
+
+三仓（世界盒子、yumoai、mc-ai-scaffold）的报告统一搬进 `docs/reports/`、统一命名；本组门禁三仓各跑一遍，只按仓库前缀换编号。实测机位：win32 / Git Bash，三仓检出分别是 `C:/Users/Administrator/orca/workspaces/小游戏mod/porcupinefish`、`D:/app/yumoai-docs-tidy`、`D:/app/mc-ai-scaffold-docs-tidy`（后两个是 `git worktree add -b docs-tidy` 的临时检出，主检出没动）。
+
+> 注：G52 ~ G56 的「实测」记的是世界盒子侧 —— 构建、调试提醒 hook、项目 CLAUDE.md、硬链接都只落在世界盒子，本仓不重复跑；其余条目三仓同步。
+
+- [x] G46: 三仓都在 docs-tidy 分支、工作树干净、有提交
+  CHECK: `for r in <三仓路径>; do git -C "$r" branch --show-current; git -C "$r" status --porcelain; git -C "$r" log -1 --oneline; done`
+  EXPECT: 三行分支全是 `docs-tidy`；`status --porcelain` 全空；每仓最后一条提交就是本次文档归位
+  CWD: .
+  实测（2026-12-06）：worldbox → `docs-tidy` / 空 / `64418fc 接调试提醒`；yumoai → `docs-tidy` / 空 / `aa19172 文档归位`；scaffold → `docs-tidy` / 空 / `a7b2d57 文档归位`。
+
+- [x] G47: 三仓根目录只剩允许的 md
+  CHECK: `for r in <三仓路径>; do git -C "$r" ls-tree --name-only HEAD | grep -E '^[^/]+\.md$'; done`
+  EXPECT: worldbox `CONTEXT.md GATES.md README.md CLAUDE.md`；yumoai `CONTEXT.md GATES.md README.md`；scaffold `GATES.md README.md`；三仓都不能再有 `REPORT*`
+  CWD: .
+  实测（2026-12-06）：worldbox `CLAUDE.md CONTEXT.md GATES.md README.md`；yumoai `CONTEXT.md GATES.md README.md`；scaffold `GATES.md README.md`。
+
+- [x] G48: 报告都在新路径上、命名不再带 REPORT/worldbox- 前缀
+  CHECK: 按各仓映射表逐条 `test -f <新路径>`；再 `ls docs/reports | grep -E '^(REPORT|worldbox-)'`；再 `find docs/reports -name '*report*'`
+  EXPECT: 映射表每条都 OK；前缀检查无输出；`find` 无文件命中
+  CWD: .
+  实测（2026-12-06）：映射表逐条 `OK` —— worldbox 34 条、yumoai 15 条、scaffold 12 条（含原地不动的 `item64-ortho-camera.md` / `vision-mmproj.md` 等）。前缀检查三仓均「(无 REPORT/worldbox- 前缀)」。`find docs/reports -name '*report*'` 只回显目录自身 `docs/reports`（目录名里带 reports），没有任何文件命中。
+
+- [x] G49: 全仓没有断链引用
+  CHECK: 扫 `.md` / `.java` 里形如 `specs/*.md`、`docs/reports/*.md`、`docs/adr/*.md` 的相对路径与 `X:/…` 绝对路径，逐个 `test -e`
+  EXPECT: 断链数不比改动前多；改动引入的 0 条
+  CWD: .
+  实测（2026-12-06）：worldbox `refs=75 broken=10`（master 基线 `refs=53 broken=10`，同样 10 条；多出的引用来自本单新增的 世界盒子那份 docs-tidy 报告 清单，指向的都是新路径、全部存在）；yumoai `refs=12 broken=2`（main 基线 `refs=5 broken=2`，同样 2 条）；scaffold `refs=8 broken=1`（唯一一条是 `GATES.md:533` 那条 yumoai 侧 item57 报告的绝对路径，yumoai 主检出还停在 main 旧布局，合入 docs-tidy 后即通）。既有 10 条 = 5 份从未入库的工单（`specs/` 下 `dev-perf-sentinel`、`specs/` 下 `worldbox-m3b-look`、`specs/` 下 `aiscaffold-client-v1`、`specs/` 下 `worldbox-nameplate-readability`、`specs/` 下 `worldbox-sim-api`，工单在 `C:/Users/Administrator/.orca/bots/bot/specs/`）+ 5 份只存在于其它分支的报告（`item64-sandbox-controls`、`item104-war-visuals`、`item110-residents-a1`、`item114-sandbox-controls-v2`、`item115-transition-fade`（都在 `docs/reports/` 下，只是主干没有））。yumoai 的 2 条同理：`specs/` 下 `yumoai-node-failover`、`yumoai-ci-e2e-llama` 两份，主干的 `specs/` 里本来就没有。
+
+- [x] G50: ADR 编号不重号
+  CHECK: `ls docs/adr | cut -c1-4 | sort | uniq -d`；再 `grep -rn "0008-population-capacity\|0011-war-ignition"` 三仓
+  EXPECT: 前一条无输出；后一条 0 命中（GATES.md 里这条规则自身、以及 世界盒子那份 docs-tidy 报告 的改名清单会命中这两个串，那是记录不是旧引用，实测时用 `grep -vE 'GATES\.md:|docs/reports/docs-tidy\.md:'` 排掉）
+  CWD: .
+  实测（2026-12-06）：三仓重复项均空；排掉那两处记录后三仓 0 命中（两份 ADR 已顺延到 0019 / 0020，`docs/adr` 现为 0001–0020 连号）。
+
+- [x] G51: 代码注释里的报告路径同步
+  CHECK: `grep -rn "REPORT-" src`
+  EXPECT: 三仓 0 命中
+  CWD: .
+  实测（2026-12-06）：三仓均 0 命中（worldbox 4 个 Java 注释、scaffold 1 个 Java 注释里的旧路径已改成 `docs/reports/…`）。
+
+- [x] G52: 世界盒子仍能构建
+  CHECK: `./gradlew build --console=plain`；`ls build/libs/*.jar`；`unzip -l build/libs/worldbox-1.0.0.jar | grep -c worldbox.mixins.json`
+  EXPECT: `BUILD SUCCESSFUL`；jar 存在；计数 ≥1
+  CWD: worldbox 检出根
+  实测（2026-12-06）：`BUILD SUCCESSFUL in 55s`，7 tasks executed；`build/libs/worldbox-1.0.0.jar` 894925 字节；`worldbox.mixins.json` 计数 `1`。
+
+- [x] G53: 调试提醒 hook 实测五条命令
+  CHECK:
+  ```bash
+  SID=gt
+  printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"mcadb devices"}}' "$SID" | bash .claude/hooks/debug-hint/remind.sh
+  printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"mcgate.cmd status"}}' "$SID" | bash .claude/hooks/debug-hint/remind.sh
+  printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"./gradlew build"}}' "$SID" | bash .claude/hooks/debug-hint/remind.sh
+  printf '{"session_id":"%s"}' "$SID" | bash .claude/hooks/debug-hint/reset.sh
+  printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"mcadb devices"}}' "$SID" | bash .claude/hooks/debug-hint/remind.sh
+  ```
+  EXPECT: 第 1 条输出含 `docs/debug_md/INDEX.md` 的完整提醒；第 2、3 条在 15 分钟内静默（无输出）；`reset.sh` 后第 5 条又是完整提醒
+  CWD: worldbox 检出根
+  实测（2026-12-06）：第 1 条 `{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"⚠ 这看起来是要操作 Minecraft 实例。动手前先读 \`docs/debug_md/INDEX.md\`（入口、受控边界、已知坑），再打开 \`common_debug.md\` / \`sandbox_debug.md\`；起客户端或 GameTest 前先取机器槽位（mcgate），完事释放。"}}`；第 2、3 条无输出；`reset.sh` 无输出；第 5 条与第 1 条逐字相同。
+
+- [x] G54: hook 挂载与可执行位
+  CHECK: `grep -c '"PreToolUse"\|"PostCompact"' .claude/settings.json`；`git ls-files -s .claude/hooks/debug-hint/remind.sh`
+  EXPECT: 计数 `2`；索引模式 `100755`
+  CWD: worldbox 检出根
+  实测（2026-12-06）：计数 `2`；`100755 b80195c43313ad865090144819d5d2f47ddb0f35 0	.claude/hooks/debug-hint/remind.sh`（`reset.sh` 同为 100755）。
+
+- [x] G55: 项目 CLAUDE.md 结构齐
+  CHECK: `grep -c '^## ' CLAUDE.md`；`grep -c 'docs/debug_md/INDEX.md\|GATES.md\|docs/adr/\|docs/reports/\|docs/debug_shots/\|硬规则\|事实分级\|冲突' CLAUDE.md`；`wc -l < CLAUDE.md`
+  EXPECT: 二级标题 ≥4；关键条目都在；行数 ≤110
+  CWD: worldbox 检出根
+  实测（2026-12-06）：二级标题 `4` 个（硬规则 / 知识入口 / 验证与调试入口 / 文档与记忆同步规则）；关键词命中 `docs/debug_md/INDEX.md=2 GATES.md=3 docs/adr/=3 docs/reports/=3 docs/debug_shots/=1 硬规则=1 事实分级=1 冲突=4`；`68` 行。
+
+- [x] G56: 两仓 debug-map.md 是同一份（硬链接）
+  CHECK: `stat -c '%i %n'` 分别作用于 yumoai 侧与 scaffold 侧的 debug-map.md；`diff -q` 比两边；`head -3` 看任一份
+  EXPECT: inode 相同；diff 无输出；首 3 行带「硬链接」说明行与原标题
+  CWD: .
+  实测（2026-12-06）：`65302194596993898 D:/app/yumoai-docs-tidy/docs/reports/debug-map.md` 与 `65302194596993898 D:/app/mc-ai-scaffold-docs-tidy/docs/reports/debug-map.md`；`diff -q` 后打印 `SAME`；首行 `> 同一份报告，yumoai 与 mc-ai-scaffold 各存一份（硬链接）；改一边必须同步另一边，验收跑 diff 确认。`，第 3 行 `# 调试地图交付报告（yumoai / mc-ai-scaffold）`。注意：硬链接建在两个临时工作树之间，主检出的那份 debug-map.md（`D:/app/yumoai` 下）要等 `docs-tidy` 合入 `main` 后才出现，届时需在主检出里重建同一条硬链接（工单 §5 已写明）。
+
+- [x] G57: README 只剩事实更正
+  CHECK: `grep -n "光滑 3D 地形网格\|黑虚空\|开发中" README.md`；`grep -c '^- \[x\] M[456]' README.md`
+  EXPECT: 前一条 0 命中；后一条 `3`
+  CWD: .
+  实测（2026-12-06）：worldbox 前一条 0 命中、后一条 `3`（M4 / M5 / M6 三行都已是 `[x]`）。远景句已改成体素地形 + 像素精灵、盘外改成回字形海；「神级干预（开发中）」去掉「（开发中）」。yumoai 只把 `yumoai-1.0.2.jar`、`com.yumo233:yumoai:1.0.2` 更正成 `1.1.1`（`gradle.properties` 的 `mod_version=1.1.1`），scaffold README 核对后无事实错误、未改。
+
+- [x] G58: 改动只碰文档
+  CHECK: `git diff --stat <主干>...docs-tidy`
+  EXPECT: 只出现 `.md`、`.claude/`、`CLAUDE.md`，以及仅注释路径变化的 `src/**/*.java`；不动 `build.gradle`、CI workflow、`src` 代码逻辑
+  CWD: 各仓
+  实测（2026-12-06）：worldbox `48 files changed, 210 insertions(+), 60 deletions(-)`（搬移多数是改名零改动；4 个 Java 全是注释路径：`client/ui/TerritoryBeam.java`、`client/ui/TerritoryClaim.java`、`far/FarTerrainRasterizer.java`、`sim/AllianceBonuses.java`）；yumoai `18 files changed, 15 insertions(+), 13 deletions(-)`；scaffold `14 files changed, 16 insertions(+), 14 deletions(-)`（1 个 Java 注释 `builtin/DiscoveryFunctions.java`）。三仓都没有 `build.gradle`、`.github/` 变动。
+
+- [x] G59: 三仓分支已推 origin
+  CHECK: `git rev-parse docs-tidy origin/docs-tidy`
+  EXPECT: 两个哈希相同
+  CWD: 各仓
+  实测（2026-12-06）：worldbox 两行 `64418fc4c1218fcbabcdd4c3ee6f9ca54e730521`；yumoai 两行 `aa191725d0309ce07b26c4bc7ca602c131d28084`；scaffold 两行 `a7b2d57e0b84ec7187a1954009b9f16d092cb4ab`。只推 `docs-tidy`，没合主干。记录时是本条门禁所在提交之前一次提交；门禁条文提交后哈希自然前进一条，命令重跑仍是两行相同。
