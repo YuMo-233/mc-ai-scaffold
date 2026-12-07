@@ -35,29 +35,35 @@ ScaffoldApi.register(
 
 ## 鼠标与光标（AI 接管）
 
-AI 接管时鼠标有两处很烦的问题，这个模组用 mixin 从原版内部修掉了：
+AI 接管时，游戏内光标和操作系统光标按控制权分开管理：
 
-- **光标跳屏幕中央**：原版 `MouseHandler` 在抓/放指针时会把坐标写成窗口正中。接管时每帧都在抓了又放，
-  于是光标一直在中央闪。现在抓放时会把坐标原样留住（连系统光标一起摆回去），人类自己开关背包也不跳。
-- **AI 态背包里悬停提示赖着不走**：AI 把光标停在物品上，tooltip 和槽位高亮会一直亮着、挡住 AI 看界面。
-  AI 态下这两样都不画，HUMAN 态（以及 AI 自己发起的注入操作期间）照旧。
+- **AI 态**：游戏内坐标由逻辑光标决定，AI 的移动、点击、拖拽只改它；原版抓放指针时
+  不再改操作系统光标位置，也不会每 tick 抓了又放。AI 非注入期，真人的移动、点击和
+  滚轮在鼠标回调入口整体断开，所以不会出现按钮发白、槽位高亮、tooltip 残留，世界内
+  也不会被真人转视角。屏幕顶部的「AI 操作中 · 点击接管」胶囊始终可以用真鼠标点击。
+- **HUMAN 态**：逻辑光标失效，抓放、系统光标、悬停、世界视角全部回到原版行为。
+
+这套模型的取舍见 [`docs/adr/0001-mouse-ownership.md`](docs/adr/0001-mouse-ownership.md)，
+术语见 [`CONTEXT.md`](CONTEXT.md)。
 
 配套两个调试接口，用来摆光标 / 读光标（**不做** AI 态限制 —— 人态也要能用，方便对照）：
 
 ```bash
-# 读当前光标（GUI 坐标，已取整）、是否被窗口抓住、当前控制态
+# 读当前光标、是否被窗口抓住、当前控制态；AI 态另有 physicalX/physicalY 记录真人鼠标旁路
 curl -s http://127.0.0.1:25599/api/input/cursor
-# -> {"ok":true,"x":300,"y":300,"grabbed":false,"ai":true,"state":"ai"}
+# -> {"ok":true,"x":300,"y":300,"grabbed":false,"ai":true,"state":"ai",
+#     "physicalX":312,"physicalY":288,"physicalSeen":true}
 
-# 把光标移到 (300,300)，只移动、不点击；越界会被夹回窗口内
+# 把光标移到 (300,300)，只移动、不点击；越界会被夹回窗口内。
+# 坐标是窗口屏幕像素（不是 GUI 缩放坐标）；AI 态只走逻辑光标，系统光标不动。
 curl -s -X POST -H "Content-Type: application/json" \
      -d '{"x":300,"y":300}' http://127.0.0.1:25599/api/input/move
 # -> {"ok":true,"x":300,"y":300,"grabbed":false,"ai":true,"state":"ai",
-#     "requestedX":300,"requestedY":300,"clamped":false}
+#     "path":"logical","requestedX":300,"requestedY":300,"clamped":false}
 ```
 
 对应的函数名是 `client.cursor`（无参）与 `client.move`（参数 `x`、`y`），也能走 `/api/call` 调。
-注意 `POST /api/input/move` 只管光标位置，要真的点一下请用 `/api/input/tap`。
+注意 `POST /api/input/move` 只管光标位置，要真的点一下请用 `/api/input/tap`（后者用 GUI 坐标）。
 
 ## 配置文件在哪
 

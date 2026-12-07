@@ -938,4 +938,66 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
   - 证据：selftest 顶部把 `MCGATE_CONF` 钉在 `$script:Base\hermetic.conf`，`finally` 里还原；C 组每一条都显式 `Set-ConfEnv` 到临时路径或 `""`（走同目录那份）
   - CWD: .
 
+## 鼠标所有权（MO1 ~ MO10，2026-12-07）
+
+背景：逐症状补丁会不断漏掉新的抓放路径和界面。本轮改为所有权模型：AI 态逻辑光标是
+游戏内唯一权威，系统光标零触碰，真人鼠标在回调入口整体断流，接管按钮改用真人位置旁路。
+模型与备选方案见 `docs/adr/0001-mouse-ownership.md`，术语见 `CONTEXT.md`。
+
+- [ ] MO1: 完整构建产物与 mixin 同步
+  - CHECK: `./gradlew build`（本地出 jar 可加 `-x test`，单测走 CI），再 `unzip -l build/libs/aiscaffold-1.0.0.jar | grep -E 'MouseHandlerMixin|InputConstantsMixin|aiscaffold.mixins.json'`，并打印 jar 里的 `aiscaffold.mixins.json`
+  - EXPECT: `BUILD SUCCESSFUL`；jar 含 `MouseHandlerMixin.class`、`InputConstantsMixin.class`；json 的 `client` 数组同时包含两项
+  - CWD: .
+
+- [ ] MO2: PR 云检查全绿
+  - CHECK: 推分支开 PR 后 `gh pr checks <PR>`（等 `build` 与 `windows-selftest` 跑完）
+  - EXPECT: `build`、`windows-selftest` 均为 pass，无 pending/fail
+  - CWD: .
+
+- [ ] MO3: 所有权判定无头单测
+  - CHECK: CI 的 `./gradlew test --no-build-cache` 跑 `MouseFocusRulesTest`
+  - EXPECT: 15 条全绿；覆盖 ai/injecting 四种断流组合、逻辑光标同步与夹取、系统光标拦截、旁路坐标换算与接管按钮矩形
+  - CWD: .
+
+- [ ] MO4: 真机人类断流（OS 级乱动/乱点/滚轮 20 秒）
+  - CHECK: AI 态第一人称世界内，用 PowerShell `Cursor.Position` 与 user32 输入乱动、乱点、滚轮 20 秒；前后读 `/api/input/cursor`、`/api/state`，截界面与背包
+  - EXPECT: 逻辑 x/y 不随人类变；世界 yaw/pitch 不变；截图无按钮发白、槽位高亮、tooltip；OS 点顶部接管胶囊仍能切 human
+  - CWD: .
+
+- [ ] MO5: 真机指令连打不跳中心
+  - CHECK: AI 连续执行 10 条 `/api/clientcommand`（含开关聊天屏、开关背包），每条后读 `/api/input/cursor`，同时用 PowerShell 采样 `Cursor.Position`
+  - EXPECT: 10 条读数逻辑光标均不跳窗口中心；OS 系统光标位置全程不变
+  - CWD: .
+
+- [ ] MO6: 真机最小化期间零触碰
+  - CHECK: 最小化窗口，AI 连打指令并开关界面；最小化与恢复后分别采样 `Cursor.Position` 和 `/api/state`
+  - EXPECT: OS 光标位置不变；恢复后玩家位置、视角、界面状态正常，无崩溃
+  - CWD: .
+
+- [ ] MO7: 真机 AI 悬停生效
+  - CHECK: AI 注入 move 到界面按钮和背包槽位，读 `/api/screen/ui` 的 `hover` 或存截图
+  - EXPECT: 对应控件/槽位 hover=true（或截图可见高亮），AI 空闲时残留悬停消失
+  - CWD: .
+
+- [ ] MO8: 真机接管还原
+  - CHECK: OS 级点击接管胶囊；随后用 OS 移动、点击、悬停，世界内转视角，敲键盘
+  - EXPECT: `/api/control` 变 human；移动/点击/tooltip 正常；第一人称鼠标能转视角；键盘恢复；AI 注入返回 `human_control`
+  - CWD: .
+
+- [ ] MO9: 术语、ADR 与文档
+  - CHECK: 查 `CONTEXT.md`、`docs/adr/0001-mouse-ownership.md`、本段 GATES、README 鼠标段与报告
+  - EXPECT: `CONTEXT.md` 只有术语；ADR 说明为何放弃逐症状补丁及备选代价；README 与实现语义一致；报告逐条有命令和读数
+  - CWD: .
+
+- [ ] MO10: 收工清场
+  - CHECK: `mcadb stop --project <工作区>`；`bin/mcgate.ps1 status`；`mc clients running: 0`；`git status --short`
+  - EXPECT: 槽 free、客户端 0、无第二客户端；工作区干净（报告/证据除外）
+  - CWD: .
+
+- [ ] MO-FP: 第一人称 AI 态 OS 鼠标不得转视角、不得拽系统光标
+  - CHECK: 第一人称世界内保持 AI 态，记录 `/api/state` 的 yaw/pitch 与 `Cursor.Position`；OS 级把鼠标从窗口中心移到四角再移回，连续 5 秒
+  - EXPECT: yaw/pitch 数值完全不变；OS 光标停在人为摆放的位置，不被拉回窗口中心；`/api/input/cursor` 的 `physicalX/physicalY` 跟随人类位置而逻辑 x/y 不动
+  - CWD: .
+
+
 
