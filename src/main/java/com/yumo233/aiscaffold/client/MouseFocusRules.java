@@ -25,6 +25,13 @@ public final class MouseFocusRules {
      */
     public static final int GLFW_CURSOR_NORMAL = 0x34001;
 
+    /**
+     * {@code GLFW_CURSOR_DISABLED}（0x34003）：vanilla 世界内抓鼠标用的值。
+     * 这个模式会隐藏并捕获系统光标，只在「窗口已聚焦 + 人类态 + 在世界里 +
+     * 没开界面」这一种组合下允许下发。
+     */
+    public static final int GLFW_CURSOR_DISABLED = 0x34003;
+
     private MouseFocusRules() {
     }
 
@@ -38,6 +45,43 @@ public final class MouseFocusRules {
      */
     public static int cursorModeForAi(boolean ai, int requestedMode) {
         return ai ? GLFW_CURSOR_NORMAL : requestedMode;
+    }
+
+    /**
+     * 当前组合是否允许把系统光标捕获进游戏窗口。
+     *
+     * <p>唯一放行条件：窗口已聚焦 + 人类态 + 在世界里 + 没开任何 Screen。
+     * 后台启动、最小化、AI 态、界面打开中，任何一种不满足都不许捕获。
+     */
+    public static boolean mayCaptureSystemCursor(boolean ai, boolean focused,
+                                                 boolean inWorld, boolean noScreen) {
+        return !ai && focused && inWorld && noScreen;
+    }
+
+    /**
+     * 决定这次 {@code grabOrReleaseMouse} 应该下发的 cursor mode。
+     *
+     * <p>只有 {@link #mayCaptureSystemCursor} 为 true 的组合原样透传 vanilla 的
+     * 请求（世界内就是 DISABLED）；其余一律 NORMAL——这是光标模式判据的
+     * 单点，焦点变化和 grab/release 两条路都必须走这里。
+     */
+    public static int cursorModeForState(boolean ai, boolean focused,
+                                         boolean inWorld, boolean noScreen,
+                                         int requestedMode) {
+        if (mayCaptureSystemCursor(ai, focused, inWorld, noScreen)) {
+            return requestedMode;
+        }
+        return GLFW_CURSOR_NORMAL;
+    }
+
+    /**
+     * 窗口重新获得焦点时是否要立刻抓回指针。
+     *
+     * <p>只有人类态 + 在世界里 + 没开界面才抓（vanilla 的正常游戏体验）；
+     * AI 态永远不抓（系统光标归人类），开着界面也不抓。
+     */
+    public static boolean shouldRegrabOnFocusGained(boolean ai, boolean inWorld, boolean noScreen) {
+        return !ai && inWorld && noScreen;
     }
 
     /**
