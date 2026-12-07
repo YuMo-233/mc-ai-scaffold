@@ -829,8 +829,8 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
 
 - [x] G-S1: 自检全过（含新增 N10~N17）
   - CHECK: `powershell -NoProfile -ExecutionPolicy Bypass -File bin/mcgate-selftest.ps1`（仓库根）
-  - EXPECT: 退出码 0，最后一行 `mcgate selftest: OK 129/129 checks passed (23/23 test groups)`；全部用 `%TEMP%\mcgate-selftest-*` 假根，不碰真实门根
-  - 证据：旧 T1~T6b 与 N1~N9 一条没删（84 条），新增 N10~N17 共 45 条
+  - EXPECT: 退出码 0，最后一行 `mcgate selftest: OK 165/165 checks passed (28/28 test groups)`；全部用 `%TEMP%\mcgate-selftest-*` 假根，不碰真实门根
+  - 证据：旧 T1~T6b 与 N1~N9 一条没删（84 条），新增 N10~N17 共 45 条；本条落地时是 129 条，Item 116（下面 G-C 组）又加了 C1~C5 共 36 条，所以现在是 165 条，129 条一条没删
   - CWD: .
 
 - [x] G-S2: 盲槽要显式确认，不能只警告
@@ -874,3 +874,53 @@ AI 接管时的两处鼠标缺陷修复：光标不再跳屏幕中央；AI 态�
   - EXPECT: 客户端那栏是 `client=MULTI(<pid1>,<pid2>) (alive)`（两个 pid 都在），`--json` 里同样含 `MULTI`
   - 证据：selftest N17
   - CWD: .
+
+## mcgate 默认参数文件（G-C1 ~ G-C7，2026-12-07）
+
+背景：改个超时要去动 `bin/mcgate.ps1`，而脚本一 `git pull` / `ff` 就被上游覆盖，主人的改动白写。这一组把默认值挪到脚本同目录的 `bin\mcgate.conf`：纯 `KEY = value`、`#` 是注释、**本机配置不进仓库**（在 `.gitignore` 里），命令行参数仍然最优先，conf 只提供默认值。conf 缺失、某行写坏、键名打错、数字写成字都只打一条 `WARN`，那一项退回内置默认值，门照常发槽。`idle-min` 本次从 4 改成 3（主人要求：太久没操作的自动退位别太激进）。工单见 Item 116，改动面只有 `bin/mcgate.ps1` / `bin/mcgate-selftest.ps1` / `README.md` / `GATES.md` / `.gitignore`。
+
+- [x] G-C0: 每个参数、每个键上面都有一行中文注释
+  - CHECK: 仓库根**在 PowerShell 窗口里**粘下面两行（Git Bash 会把 `$p` 当变量吃掉，要么就走 PowerShell，要么存成 `.tmp-c0.ps1` 用 `-File` 跑；`-Encoding UTF8` 不能省，PS 5.1 不写会按 GBK 解码、中文变 `？` 还会吞行）：
+      `$p=@(Get-Content bin\mcgate.ps1 -Encoding UTF8); $n=0; $miss=@(); for($i=1;$i -lt $p.Count;$i++){ if($p[$i] -match '^\s+\[.+\]\$\w+'){ $n++; if($p[$i-1] -notmatch '^\s*#'){ $miss += ('{0}: {1}' -f ($i+1),$p[$i].Trim()) } } }; if($miss.Count -eq 0){ 'ok: all ' + $n + ' mcgate.ps1 params have a # comment right above them' } else { 'MISSING:'; $miss }`
+      `$c=@(Get-Content bin\mcgate.conf -Encoding UTF8); $k=0; $miss=@(); for($i=1;$i -lt $c.Count;$i++){ if($c[$i] -match '^[a-z][a-z-]*\s*='){ $k++; if($c[$i-1] -notmatch '^#'){ $miss += $c[$i] } } }; if($miss.Count -eq 0){ 'ok: all ' + $k + ' conf keys have a # comment right above them' } else { 'MISSING:'; $miss }`
+  - EXPECT: 第一条输出 `ok: all 17 mcgate.ps1 params have a # comment right above them`；第二条输出 `ok: all 7 conf keys have a # comment right above them`（注释要写「管什么 / 默认多少 / 改大改小怎样」）
+  - 证据：17 个 param（含 `[switch]$Force` / `[switch]$NoKill` / `[switch]$Strict` 与带 `[Alias("idle-min")]` 的 `$IdleMin`）逐条有注释；7 个键逐条有注释
+  - CWD: .
+
+- [x] G-C1: conf 是本机文件，不进仓库
+  - CHECK: `git ls-files bin/mcgate.conf` 与 `git check-ignore -v bin/mcgate.conf`
+  - EXPECT: 第一条**无输出**；第二条输出含 `bin/mcgate.conf`（命中 `.gitignore` 里以 `!bin/mcgate-selftest.ps1` 之后加的那条 `bin/mcgate.conf`，白名单式忽略下必须单独放行）
+  - 证据：`.gitignore` 的 `bin/*` 后面只白名单了 `mcadb.cmd` / `mcgate.ps1` / `mcgate.cmd` / `mcgate-selftest.ps1`，conf 不在其中
+  - CWD: .
+
+- [x] G-C2: conf 生效，status 打印生效值
+  - CHECK: 仓库根、**门根指到临时目录**（别碰真根里的活槽）：
+    `MCGATE_ROOT="$TEMP/mcgate-gate-c2" bin/mcgate.cmd status`（Git Bash；cmd 里是 `set MCGATE_ROOT=%TEMP%\mcgate-gate-c2 && bin\mcgate.cmd status`）
+  - EXPECT: 退出码 `0`；`kind      :` 下面一行是 `config    : <仓库根>\bin\mcgate.conf  idle-min=3 (reclaim at 180s)  boot-grace-min=10  hold=30  timeout=1800  visual-slots=1  headless-slots=2`（读的是脚本同目录的 conf，`$PSScriptRoot` 拼出来，不硬编码盘符）
+  - 证据：selftest C1（还有 hold=17 → `hold=17min`、timeout=1 → 等 10 秒就 exit 2、活动戳过期 → `IDLE   slot=visual-1` 等行为级断言）
+  - CWD: .
+
+- [x] G-C3: 命令行参数压过 conf
+  - CHECK: 同上临时根，跑 `bin/mcgate.cmd status --idle-min 5 --hold 7 --visual-slots 3`
+  - EXPECT: 退出码 `0`；config 行动态变成 `idle-min=5 (reclaim at 300s) ... hold=7 ...  visual-slots=3`，不含 `idle-min=3`；acquire 不带 `--hold` 时 `hold=7min`
+  - 证据：selftest C2（--idle-min 9 → 540s、--headless-slots 3、acquire --hold 4 各一条）
+  - CWD: .
+
+- [x] G-C4: conf 写坏只 WARN，不罢工
+  - CHECK: 备份 `cp bin/mcgate.conf bin/mcgate.conf.bak`，往文件末尾追加一行 `这一行没有等号`，再跑 `MCGATE_ROOT="$TEMP/mcgate-gate-c4" bin/mcgate.cmd status`；跑完 `mv bin/mcgate.conf.bak bin/mcgate.conf` 还原
+  - EXPECT: 退出码 `0`；第一行是 `WARN   conf line 30: expected 'KEY = value', got '...' -- ignoring this line`（行号指向坏行），后面 config 行仍是 `idle-min=3 (reclaim at 180s) ... hold=30 ...`；坏行不影响其他键
+  - 证据：selftest C4（四种坏法：缺等号 / 键名打错 / 数字写成字 / 负数，各一条 WARN，好行照样生效；`--json` 时 stdout 仍是合法 JSON，WARN 走 `confWarns` 字段）
+  - CWD: .
+
+- [x] G-C5: conf 缺失退回内置默认
+  - CHECK: `mv bin/mcgate.conf bin/mcgate.conf.off`，跑 `MCGATE_ROOT="$TEMP/mcgate-gate-c5" bin/mcgate.cmd status`，再 `mv bin/mcgate.conf.off bin/mcgate.conf` 还原
+  - EXPECT: 退出码 `0`；输出含 `WARN   conf not found: <仓库根>\bin\mcgate.conf -- using the built-in defaults`，config 行显示 `missing: <该路径>` 且值是内置默认（`idle-min=3 (reclaim at 180s)  boot-grace-min=10  hold=30  timeout=1800  visual-slots=1  headless-slots=2`）
+  - 证据：selftest C3（含 acquire 不带 `--hold` 时 `hold=30min`）
+  - CWD: .
+
+- [x] G-C6: 门根优先级 `MCGATE_ROOT` > conf 的 `gate-root` > 老目录 > `%LOCALAPPDATA%`
+  - CHECK: 用 selftest 的假部署（`$TEMP\mcgate-selftest-*\conf-*\bin\mcgate.cmd`）或临时改 conf 的 `gate-root`：不设 `MCGATE_ROOT` 跑 `status`；再设 `MCGATE_ROOT` 跑一次；再把 `gate-root` 写成 `Q:\nope\gate` 跑一次
+  - EXPECT: 第一次 `gate root : <conf 里的目录>`（不存在会被建出来，无 WARN）；第二次 `gate root : <MCGATE_ROOT>`；第三次打出 `WARN   conf ... gate-root ... not usable` 一格且退出码仍是 `0`（回退到环境变量/内置默认，不崩）
+  - 证据：selftest C5（带引号的 `gate-root = "D:\..."` 也认）
+  - CWD: .
+

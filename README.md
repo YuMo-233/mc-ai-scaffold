@@ -101,10 +101,23 @@ bin\mcgate.cmd renew --holder my-test --hold 30
 bin\mcgate.cmd release --holder my-test
 ```
 
-- **状态目录**：默认 `%LOCALAPPDATA%\mc-dev-gate`，换机器自动跟着用户目录走；设了环境变量 `MCGATE_ROOT` 就以它为准；老机器上已经有 `<用户目录>\.mc-dev-gate` 的继续沿用旧目录（兼容，不用搬家）。
-- **槽数可调**：窗口槽默认 1 个（`--visual-slots N`），无头槽默认 2 个（`--headless-slots N`），例如 `bin\mcgate.cmd status --visual-slots 2 --headless-slots 3`。
+- **状态目录**：优先级是环境变量 `MCGATE_ROOT` → `bin\mcgate.conf` 里的 `gate-root` → 老机器上已存在的 `<用户目录>\.mc-dev-gate`（兼容，不用搬家）→ 默认 `%LOCALAPPDATA%\mc-dev-gate`，换机器自动跟着用户目录走。
+- **槽数可调**：窗口槽默认 1 个（`--visual-slots N`），无头槽默认 2 个（`--headless-slots N`），例如 `bin\mcgate.cmd status --visual-slots 2 --headless-slots 3`；不想每次敲参数就写进 `bin\mcgate.conf`（见下条）。
+- **默认参数文件 `bin\mcgate.conf`**：槽数、占坑时长、空闲回收这些默认值都在脚本同目录的 `bin\mcgate.conf` 里。它是**本机配置，不进仓库**（已在 `.gitignore` 里），改它不用动脚本——脚本一 `git pull`/`ff` 就会被上游覆盖，conf 不会。纯 `KEY = value` 格式，`#` 开头是注释，改完**存盘即可，下一条 `mcgate` 命令就生效**，没有常驻进程要重启。命令行参数仍然优先，conf 只提供默认值。
+
+  | 键 | 内置默认 | 管什么 |
+  |---|---|---|
+  | `visual-slots` | 1 | 同时允许几个开窗口的客户端，每个窗口占一个槽；改大能并行开多个窗口 |
+  | `headless-slots` | 2 | 同时允许几个无窗口的 `runData` / GameTest 服务端 |
+  | `hold` | 30 | `acquire` 不写 `--hold` 时，占槽多少分钟后自动到期回收 |
+  | `idle-min` | 3 | 客户端多少分钟没有 `aiscaffold` 请求就自动退位（`0` = 关掉空闲回收，只认 deadline） |
+  | `boot-grace-min` | 10 | 还没写过活动戳的客户端至少保住槽多少分钟（盖住冷编译 + 启动，免得刚开机就被判空闲） |
+  | `timeout` | 1800 | 槽被占时 `acquire` 最多等多少秒，等不到就退出码 `2` |
+  | `gate-root` | 空（用 `%LOCALAPPDATA%\mc-dev-gate`） | 槽记录放哪个目录；环境变量 `MCGATE_ROOT` 优先于它 |
+
+  文件缺失、某行少个等号、键名打错、数字写成字——都只打一条 `WARN   conf ...` 然后那一项退回内置默认值，**门照常开工**，不会因为 conf 坏了就不发槽。`bin\mcgate.cmd status` 输出里的 `config :` 那一行会打印当前读的是哪个 conf、以及此刻真正生效的值（`idle-min=3 (reclaim at 180s)  boot-grace-min=10  hold=30  timeout=1800 ...`），改了没生效就先看这一行。
 - **和 `mcadb` 的配合**：`bin\mcadb.cmd launch` 会优先找**同目录**的 `mcgate.cmd`，所以只要用仓库里的 `mcadb`，坑位自动生效，不用配 `--gate` 或 `MCGATE_CMD`。查找优先级：同目录 → `--gate` → `MCGATE_CMD` → `%APPDATA%\aiscaffold\mcadb.json` 的 `gate` → `PATH`。
-- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑二十三个测试组、一百二十九条断言（acquire/status/renew/release/空闲回收/坏 rundir，加「一次只留一个客户端」那组的 N1~N9，加「槽记录加固」那组的 N10~N17），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑。
+- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑二十八个测试组、一百六十五条断言（acquire/status/renew/release/空闲回收/坏 rundir，加「一次只留一个客户端」那组的 N1~N9，加「槽记录加固」那组的 N10~N17，加「`mcgate.conf`」那组的 C1~C5），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑。
 
 ## 一次只能有一个客户端
 
@@ -121,7 +134,7 @@ bin\mcgate.cmd release --holder my-test
 
 2. **`--no-gate` 必须先证明槽真是自己的**。`mcadb launch --no-gate` 现在必须配 `--gate-holder <名字>`，脚本会调 `mcgate verify --holder <名字>` 确认那个 visual 槽确实在你名下；不是你的（或根本没槽）就退出码 `6`，一个进程都不起。找不到 `mcgate` 同样拒绝。`--force` 是唯一例外。
 
-3. **槽里记的是真实客户端 PID，回收时先杀客户端**。`owner.txt` 多了 `clientpid=`（由 `mcgate attach` 在客户端 `/api/health` 就绪后回写），回收槽（idle 4 分钟 / deadline 到期）时会先 `Stop-Process` 杀掉这个客户端，杀干净了才把槽放出来；杀不掉就保留槽报错，轮不到下一个人。只想留槽不想杀进程，用 `mcgate status --no-kill`（打印 `KEPT`）。`mcgate release` 也会拒绝「槽里客户端还活着」的请求，除非 `--force`（只删槽，不杀进程）。
+3. **槽里记的是真实客户端 PID，回收时先杀客户端**。`owner.txt` 多了 `clientpid=`（由 `mcgate attach` 在客户端 `/api/health` 就绪后回写），回收槽（idle 默认 3 分钟 / deadline 到期）时会先 `Stop-Process` 杀掉这个客户端，杀干净了才把槽放出来；杀不掉就保留槽报错，轮不到下一个人。只想留槽不想杀进程，用 `mcgate status --no-kill`（打印 `KEPT`）。`mcgate release` 也会拒绝「槽里客户端还活着」的请求，除非 `--force`（只删槽，不杀进程）。
 
 4. **手动 `./gradlew runClient` 仍然是禁止的**。脚本拦不到直接敲 Gradle 的人，这条只能靠自觉：真要起客户端就走 `bin\mcadb.cmd launch`，它会拿槽、会记录 PID、会在 `stop` 时精确收尾。
 

@@ -16,7 +16,8 @@ $script:BadGroups = 0
 $script:Groups = 0
 
 function Invoke-Gate {
-  param([string[]]$GateArgs)
+  param([string[]]$GateArgs, [string]$Cmd = "")
+  $gate = if ($Cmd) { $Cmd } else { $script:Gate }
   $out = @()
   $code = 0
   $pref = $ErrorActionPreference
@@ -624,6 +625,160 @@ try {
 }
 $rel = Invoke-Gate -GateArgs @("release", "--holder", "n17", "--kind", "visual", "--force")
 Check "release --force ok" ($rel.Code -eq 0) "exit 0" $rel
+End-Test
+
+# ============================================================================
+# ---- C 组：bin/mcgate.conf 默认参数文件（Item 116）------------------------
+# 这几组都不跑仓库里的 bin：把 mcgate.ps1 / mcgate.cmd 复制一份到临时目录，旁边再放 conf。
+# 这样「conf 生效 / conf 写坏」永远改不到主人本机的 bin/mcgate.conf，也不会碰真正的
+# %USERPROFILE%\.mc-dev-gate（真根里可能有别人的活槽，一旦被门清掉就把人踢下线了）。
+# 根目录一律用 MCGATE_ROOT 钉死在 $script:Base 下面。
+# ============================================================================
+function New-ConfDeploy([string]$Name, $ConfText) {
+  $dir = Join-Path $script:Base ("conf-" + $Name)
+  if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+  New-Item -ItemType Directory -Path $dir -Force | Out-Null
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "mcgate.ps1") -Destination $dir
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "mcgate.cmd") -Destination $dir
+  if ($null -ne $ConfText) {
+    [IO.File]::WriteAllText((Join-Path $dir "mcgate.conf"), ((@($ConfText) -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+  }
+  return (Join-Path $dir "mcgate.cmd")
+}
+
+# 写一个「N 秒之前」的活动戳：aiscaffold-activity.txt 里存的是 epoch 毫秒。
+function Set-ActivityStampAgo([string]$RunDir, [int]$Seconds) {
+  $epoch = [datetime]::SpecifyKind([datetime]"1970-01-01T00:00:00", [System.DateTimeKind]::Utc)
+  $ms = [long](([datetime]::UtcNow.AddSeconds(-$Seconds) - $epoch).TotalMilliseconds)
+  [IO.File]::WriteAllText((Join-Path $RunDir "aiscaffold-activity.txt"), [string]$ms, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+Begin-Test "C1" "bin/mcgate.conf supplies the defaults when the command line says nothing"
+$root = New-TestRoot "conf-apply"
+$gate = New-ConfDeploy "apply" @(
+  "# 临时用的 conf：证明槽数 / 占坑时长 / 空闲回收 / 宽限 / 超时都从这里来",
+  "visual-slots = 2",
+  "headless-slots = 1",
+  "hold = 17",
+  "idle-min = 2",
+  "boot-grace-min = 7",
+  "timeout = 1"
+)
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "conf loaded cleanly (exit 0, no WARN)" (($st.Code -eq 0) -and ($st.Text -notmatch "WARN   conf")) "exit 0 with no conf WARN" $st
+Check "idle-min comes from the conf" ($st.Text -match "idle-min=2 \(reclaim at 120s\)") "config: idle-min=2 (reclaim at 120s)" $st
+Check "hold / boot-grace-min / timeout come from the conf" (($st.Text -match "hold=17") -and ($st.Text -match "boot-grace-min=7") -and ($st.Text -match "timeout=1")) "config: hold=17 boot-grace-min=7 timeout=1" $st
+Check "visual-slots from the conf => two visual slots" (($st.Text -match "\[visual-1\]") -and ($st.Text -match "\[visual-2\]") -and ($st.Text -notmatch "\[visual-3\]")) "[visual-1] [visual-2] and no [visual-3]" $st
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status", "--kind", "headless")
+Check "headless-slots from the conf => one headless slot" (($st.Text -match "\[headless-1\]") -and ($st.Text -notmatch "\[headless-2\]")) "[headless-1] and no [headless-2]" $st
+$acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c1a", "--run-dir", (Join-Path $root "run-c1a"))
+Check "acquire without --hold uses the conf hold" ($acq.Text -match "hold=17min") "ACQUIRED slot=... hold=17min ..." $acq
+# 空闲回收也认 conf 的 idle-min：活动戳比 idle-min=2 分钟旧就该退位（这台槽没客户端，只放槽）。
+$runA = Join-Path $root "run-c1a"
+New-Item -ItemType Directory -Path $runA -Force | Out-Null
+$acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c1b", "--run-dir", (Join-Path $root "run-c1b"))
+Check "second visual slot acquired" ($acq.Code -eq 0) "exit 0" $acq
+Set-ActivityStampAgo $runA 200
+Set-OwnerStartAgo $root "visual-1" 15
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "conf idle-min=2 reclaims a slot idle for 200s" (($st.Text -match "IDLE   slot=visual-1") -and ($st.Text -notmatch "\[visual-1\] BUSY")) "IDLE slot=visual-1 ... and the slot is gone" $st
+# 坑被 conf 的两个槽占满时，conf 的 timeout=1 必须让它 10 秒内 exit 2；
+# 若 timeout 没从 conf 来（默认 1800），这一条会挂住。
+$acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c1c", "--run-dir", (Join-Path $root "run-c1c"))
+$acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c1d", "--run-dir", (Join-Path $root "run-c1d"))
+$waitedAt = [datetime]::UtcNow
+$to = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c1z", "--run-dir", (Join-Path $root "run-c1z"))
+$waitedSecs = ([datetime]::UtcNow - $waitedAt).TotalSeconds
+Check "conf timeout=1 makes a full-gate acquire exit 2" ($to.Code -eq 2) ("exit 2 (waited " + [int]$waitedSecs + "s)") $to
+Check "that wait really used the conf timeout, not 1800s" ($waitedSecs -lt 40) "waited " + [int]$waitedSecs + "s, expected ~10s" $to
+End-Test
+
+Begin-Test "C2" "the command line still wins over bin/mcgate.conf"
+$root = New-TestRoot "conf-override"
+$gate = New-ConfDeploy "override" @(
+  "visual-slots = 2",
+  "headless-slots = 1",
+  "hold = 17",
+  "idle-min = 2",
+  "timeout = 1"
+)
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status", "--idle-min", "9")
+Check "--idle-min beats the conf" (($st.Text -match "idle-min=9 \(reclaim at 540s\)") -and ($st.Text -notmatch "idle-min=2")) "config: idle-min=9 (reclaim at 540s)" $st
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status", "--hold", "5")
+Check "--hold beats the conf" (($st.Text -match "hold=5") -and ($st.Text -notmatch "hold=17")) "config: hold=5" $st
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status", "--visual-slots", "4")
+Check "--visual-slots beats the conf" (($st.Text -match "\[visual-4\]") -and ($st.Text -notmatch "\[visual-5\]")) "[visual-1..4] and nothing beyond" $st
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status", "--kind", "headless", "--headless-slots", "3")
+Check "--headless-slots beats the conf" (($st.Text -match "\[headless-3\]") -and ($st.Text -notmatch "\[headless-4\]")) "[headless-1..3] and nothing beyond" $st
+$acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c2a", "--run-dir", (Join-Path $root "run-c2a"), "--hold", "4")
+Check "acquire --hold beats the conf hold" ($acq.Text -match "hold=4min") "ACQUIRED slot=... hold=4min ..." $acq
+End-Test
+
+Begin-Test "C3" "a missing bin/mcgate.conf falls back to the built-in defaults"
+$root = New-TestRoot "conf-missing"
+$gate = New-ConfDeploy "missing" $null
+Check "no conf copied next to the gate" (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $gate) "mcgate.conf"))) "mcgate.conf absent in the deploy" $null
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "status still runs and prints one WARN about the missing conf" (($st.Code -eq 0) -and ($st.Text -match "WARN   conf not found:.*using the built-in defaults")) "exit 0 and WARN   conf not found: ..." $st
+Check "built-in idle-min=3 is used" ($st.Text -match "idle-min=3 \(reclaim at 180s\)") "config: idle-min=3 (reclaim at 180s)" $st
+Check "built-in hold=30 / timeout=1800 / slot counts are used" (($st.Text -match "hold=30") -and ($st.Text -match "timeout=1800") -and ($st.Text -match "visual-slots=1  headless-slots=2") -and ($st.Text -match "\[visual-1\]") -and ($st.Text -notmatch "\[visual-2\]")) "config: hold=30 timeout=1800 visual-slots=1 headless-slots=2, and only [visual-1] is listed" $st
+$acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c3a", "--run-dir", (Join-Path $root "run-c3a"))
+Check "acquire without --hold uses the built-in hold=30" ($acq.Text -match "hold=30min") "ACQUIRED slot=... hold=30min ..." $acq
+End-Test
+
+Begin-Test "C4" "a broken bin/mcgate.conf only WARNs; the good lines still apply"
+$root = New-TestRoot "conf-broken"
+$gate = New-ConfDeploy "broken" @(
+  "这一行没有等号，必须被忽略",
+  "idle-min = abc",
+  "unknown-key = 5",
+  "hold = -2",
+  "visual-slots = 2"
+)
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "status still exits 0" ($st.Code -eq 0) "exit 0" $st
+Check "one WARN per bad line (4 of them)" ((@($st.Text -split "`r?`n" | Where-Object { $_ -match "^WARN   conf line \d+:" })).Count -eq 4) "4 WARN   conf line N: lines" $st
+Check "no-equals line reported" ($st.Text -match "WARN   conf line 1: expected 'KEY = value'") "line 1 ignored with a WARN" $st
+Check "non-integer reported and the default kept" (($st.Text -match "WARN   conf line 2: idle-min = 'abc' is not an integer") -and ($st.Text -match "idle-min=3 \(reclaim at 180s\)")) "line 2 ignored, idle-min stays 3" $st
+Check "unknown key reported with the known key list" (($st.Text -match "WARN   conf line 3: unknown key 'unknown-key'") -and ($st.Text -match "known keys: visual-slots, headless-slots, hold, idle-min, boot-grace-min, timeout, gate-root")) "line 3 ignored, known keys listed" $st
+Check "negative reported and the default kept" (($st.Text -match "WARN   conf line 4: hold = -2 is below its minimum 1") -and ($st.Text -match "hold=30")) "line 4 ignored, hold stays 30" $st
+Check "the one good line still applies" ($st.Text -match "\[visual-2\]") "visual-slots=2 took effect" $st
+$js = Invoke-Gate -Cmd $gate -GateArgs @("status", "--json")
+Check "json stays clean: no WARN line in front of the document" ($js.Text -match '^\{"ok":true') "json output starts with {" $js
+$doc = $null
+try { $doc = $js.Text | ConvertFrom-Json } catch { }
+Check "json still parses with the warns moved into confWarns" (($null -ne $doc) -and ($doc.ok -eq $true) -and ($doc.confWarns.Count -eq 4) -and ($doc.defaults.idleMin -eq 3) -and ($doc.defaults.visualSlots -eq 2) -and ($doc.defaults.hold -eq 30)) "confWarns=4, idleMin=3, visualSlots=2, hold=30" $js
+$acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c4a", "--run-dir", (Join-Path $root "run-c4a"))
+Check "acquire still works and uses the built-in hold=30" (($acq.Code -eq 0) -and ($acq.Text -match "hold=30min")) "exit 0 and ACQUIRED ... hold=30min ..." $acq
+End-Test
+
+Begin-Test "C5" "gate-root from the conf is used when MCGATE_ROOT is not set"
+$origRoot = $env:MCGATE_ROOT
+$c5Root = Join-Path $script:Base "conf-c5-root"
+$gate = New-ConfDeploy "root" @("gate-root = " + $c5Root)
+# a) 没设 MCGATE_ROOT 时，conf 里的 gate-root 生效；目录不存在也该被门自己建出来。
+$env:MCGATE_ROOT = ""
+if (Test-Path -LiteralPath $c5Root) { Remove-Item -LiteralPath $c5Root -Recurse -Force }
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "conf gate-root is used and created" (($st.Code -eq 0) -and (Test-Path -LiteralPath $c5Root) -and ($st.Text -match "gate root : ")) "gate root : " + $c5Root $st
+Check "a good gate-root raises no WARN" ($st.Text -notmatch "WARN   conf") "exit 0 with no conf WARN" $st
+# b) MCGATE_ROOT 仍然压过 conf。
+$root = New-TestRoot "conf-c5-var"
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "MCGATE_ROOT beats the conf gate-root" ($st.Text -match "gate root : ") ("gate root : " + $root) $st
+# c) 形状不对的 gate-root：只 WARN，照常跑（MCGATE_ROOT 保住根，绝不去动真根）。
+$gate = New-ConfDeploy "root-bad" @("gate-root = Q:\nope\gate", "idle-min = 6")
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "a bad gate-root only WARNs" (($st.Code -eq 0) -and ($st.Text -match "WARN   conf line 1: gate-root 'Q:\\nope\\gate' is not usable")) "WARN   conf line 1: gate-root ... is not usable" $st
+Check "and the gate still runs on MCGATE_ROOT" ($st.Text -match "gate root : ") ("gate root : " + $root) $st
+# d) gate-root 带引号也认（Windows 路径里常见写法）。
+$quoted = Join-Path $script:Base "conf-c5-quoted"
+$gate = New-ConfDeploy "root-quoted" @('gate-root = "' + $quoted + '"')
+$env:MCGATE_ROOT = ""
+if (Test-Path -LiteralPath $quoted) { Remove-Item -LiteralPath $quoted -Recurse -Force }
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "a quoted gate-root works" (($st.Code -eq 0) -and (Test-Path -LiteralPath $quoted) -and ($st.Text -notmatch "WARN   conf")) "gate root : " + $quoted $st
+$env:MCGATE_ROOT = $origRoot
 End-Test
 
 Write-Host ""

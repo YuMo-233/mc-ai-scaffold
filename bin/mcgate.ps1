@@ -1,33 +1,200 @@
 ﻿param(
+  #动作：这次要干什么（status 看坑位 / acquire 拿坑 / release 还坑 / renew 续期 / attach 认窗口 / verify 查持槽 / help）；默认 status，只读不抢槽
   [Parameter(Position=0)][string]$Action = "status",
+  #槽类型：visual 是开窗口的真机客户端（一窗口一槽），headless 是无窗口的 runData / GameTest 服务端；默认 visual，填错不会崩，只是按 visual 处理
   [string]$Kind = "visual",
+  #持有者名字：谁拿的坑就叫谁（一般填任务名），不填就读环境变量 MCGATE_HOLDER；acquire / release / renew / attach / verify 必须给，否则 exit 1
   [string]$Holder = $env:MCGATE_HOLDER,
+  #等坑超时：坑被占时 acquire 最多等这么多秒，等不到就退出码 2；默认 1800 秒（30 分钟），调小客户端更快失败退出，调大占着终端等更久
   [int]$Timeout = 1800,
+  #占坑时长：拿到坑后多少分钟自动到期回收；默认 30 分钟，调大活儿能干更久、调小到期回收得更早（写进 owner 文件的 deadline）
   [int]$Hold = 30,
+  #强制释放：release 时不管槽里客户端还活着也把槽记录删掉（只删记录不杀进程）；默认关，平时 release 是「客户端没关就不放槽」
   [switch]$Force,
+  #回收不杀客户端：到期的槽只打印 KEPT 保留现场、不 Stop-Process；默认关，即默认先杀客户端再放槽，调开它适合抓崩溃现场
   [Alias("no-kill")][switch]$NoKill,
+  #不查空闲：建 visual 槽时不要求 --run-dir（这样门看不到活动戳，也不会空闲回收）；默认关，单独用它不够，还得配 --accept-blind-slot
   [Alias("no-idle-check")][switch]$NoIdleCheck,
   # 2026-12-07：visual 槽不带 rundir 时，门既看不到活动戳也找不回客户端，只能等 deadline。
   # 以前 --no-idle-check 只打一条 WARNING 就发槽，于是「窗口开着没人管」的幽灵槽就是从这来的。
   # 现在这种槽必须额外给这个确认值，否则 acquire 直接 exit 1。
+  #盲槽确认：明知不给 --run-dir、门管不了这只客户端也照样发槽；默认关（不给就 exit 1 拦住幽灵槽），只在实在拿不到 run 目录时才开
   [Alias("accept-blind-slot", "force-blind-slot")][switch]$AcceptBlindSlot,
   # 注意：这里不能加 [Alias("json")] —— PowerShell 5.1 的别名不区分大小写，会把
   # 别名 "json" 当成和参数名 $Json 同名，直接 ParameterNameConflictsWithAlias 报错。
   # --json 本来就能按参数名命中（大小写不敏感），所以别名多余。
+  #机器可读输出：status 时吐一行 JSON 给脚本 / mcadb 解析，不打印人读表格；默认关，开了终端里看不出坑位得自己 jq
   [switch]$Json,
+  #严格模式：自检和门禁用，任何异常都不吞、直接抛出去；默认关，平时跑着更皮实，出错只 WARN 不中断
   [switch]$Strict,
+  #客户端进程号：把这台客户端 pid 记进槽里，release / 回收时按它杀进程；默认 0（不认识任何客户端，只按名字判断）
   [Alias("client-pid")][int]$ClientPid = 0,
-  [Alias("idle-min")][int]$IdleMin = 4,
+  #空闲回收（分钟）：槽里客户端多久没动作就自动退位；默认 3 分钟，设 0 = 关闭空闲回收、只认 deadline，调大更宽容但更容易留下没人管的槽
+  [Alias("idle-min")][int]$IdleMin = 3,
+  #开机宽限（分钟）：客户端还没写过活动戳时，至少替它保住槽这么久，免得刚启动就被判空闲；默认 10 分钟，调小刚开机容易被误回收
   [Alias("boot-grace-min")][int]$BootGraceMin = 10,
+  #run 目录：这只客户端用的游戏 run 目录，门靠它读活动戳判空闲、靠它认回进程；默认空（visual 槽不给会被拦，除非加 --accept-blind-slot）
   [Alias("run-dir")][string]$RunDir = "",
+  #视觉槽数量：同时只允许几个开窗口的真机客户端；默认 1，改大就能同时开多个窗口（每个窗口占一个坑），改小多开的会被回收
   [Alias("visual-slots")][int]$VisualSlots = 1,
+  #无头槽数量：同时只允许几个无窗口的 runData / GameTest 服务端；默认 2，改大能并行多跑几份服务端，改小同时跑的会被拦
   [Alias("headless-slots")][int]$HeadlessSlots = 2
 )
 $ErrorActionPreference = "Stop"
-# 根目录选法：MCGATE_ROOT 优先；没有则沿用旧版写死的那个根（本机已有活槽时不丢现场）；
-# 两者都没就落在当前用户的 %LOCALAPPDATA%\mc-dev-gate，这样别人 clone 下来也能直接用。
-$root = $env:MCGATE_ROOT
+
+# ---- 默认参数配置文件 bin/mcgate.conf（Item 116，2026-12-07）--------------------
+# 背景：主人不想为了改个超时去动 PowerShell 脚本，而脚本一 ff 就会被上游覆盖。
+# 所以所有能调的默认值都落到与脚本同目录的 mcgate.conf：纯 KEY = value，整行 # 是中文注释。
+# 优先级：命令行参数 > mcgate.conf > 脚本内置默认值。
+# 文件缺失 / 某行写错 / 键名不认识 / 值不合法 —— 一律只打一条 WARN，然后继续用内置默认值。
+# 门在「配置文件坏掉」这件事上绝不罢工：mcgate.conf 只是默认值，不是启动前提。
+$script:GateConfPath = if ($PSScriptRoot) { Join-Path $PSScriptRoot "mcgate.conf" } else { "" }
+# 内置默认值。conf 没写、写错、键不认识的键都用它；和上面 param 的默认值逐一对齐。
+$script:GateDefaults = [ordered]@{
+  'visual-slots'   = 1
+  'headless-slots' = 2
+  'hold'           = 30
+  'idle-min'       = 3
+  'boot-grace-min' = 10
+  'timeout'        = 1800
+  'gate-root'      = ""
+}
+# conf 的键 -> 命令行参数名（$PSBoundParameters 里查的就是这个名字）。
+# gate-root 没有对应的命令行参数（它本来就是配置项），映射为空。
+$script:GateConfParam = @{
+  'visual-slots'   = 'VisualSlots'
+  'headless-slots' = 'HeadlessSlots'
+  'hold'           = 'Hold'
+  'idle-min'       = 'IdleMin'
+  'boot-grace-min' = 'BootGraceMin'
+  'timeout'        = 'Timeout'
+  'gate-root'      = ""
+}
+
+# gate-root 取值体检（只看形状，不碰磁盘）：空、含非法字符、盘符不存在都算坏值。
+function Test-GateConfRoot([string]$p) {
+  if (-not $p) { return $false }
+  try { $null = [IO.Path]::GetFullPath($p) } catch { return $false }
+  $drive = [IO.Path]::GetPathRoot($p)
+  if (-not $drive) { return $true }    # 相对路径：形状合法，能不能建出来留到用的时候再判
+  return [IO.Directory]::Exists($drive)
+}
+
+# conf 里给的 gate-root 是不是真能用（要能建出来）。用不了就 WARN，调用方退回默认根。
+function Test-GateRootDir([string]$p) {
+  if (-not $p) { return $false }
+  try {
+    if (-not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Path $p -Force -ErrorAction Stop | Out-Null }
+    return $true
+  } catch { return $false }
+}
+
+# 读 bin/mcgate.conf。任何失败都只进 Warns，绝不抛异常。
+function Read-GateConf {
+  $vals = @{}
+  $warns = @()
+  $path = $script:GateConfPath
+  if (-not $path -or -not (Test-Path -LiteralPath $path)) {
+    if ($path) { $warns += ("not found: " + $path + " -- using the built-in defaults") }
+    return [pscustomobject]@{ Found = $false; Values = $vals; Warns = $warns; Path = $path }
+  }
+  $lines = @()
+  try {
+    $lines = @(Get-Content -LiteralPath $path -Encoding UTF8 -ErrorAction Stop)
+  } catch {
+    $warns += ("cannot read " + $path + " (" + $_.Exception.Message + ") -- using the built-in defaults")
+    return [pscustomobject]@{ Found = $false; Values = $vals; Warns = $warns; Path = $path }
+  }
+  $no = 0
+  foreach ($line in $lines) {
+    $no++
+    $t = ([string]$line).Trim()
+    if (-not $t -or $t.StartsWith("#")) { continue }
+    $i = $t.IndexOf("=")
+    if ($i -lt 1) {
+      $warns += ("line " + $no + ": expected 'KEY = value', got '" + $t + "' -- ignoring this line")
+      continue
+    }
+    $key = $t.Substring(0, $i).Trim().ToLower()
+    $val = $t.Substring($i + 1).Trim()
+    # 值两端带引号也认（"C:\mc-gate" 这种写法）。
+    if ($val.Length -ge 2 -and $val.StartsWith('"') -and $val.EndsWith('"')) { $val = $val.Substring(1, $val.Length - 2) }
+    if (-not $script:GateConfParam.ContainsKey($key)) {
+      $warns += ("line " + $no + ": unknown key '" + $key + "' -- ignoring this line (known keys: " + (($script:GateDefaults.Keys) -join ", ") + ")")
+      continue
+    }
+    if ($key -eq "gate-root") {
+      if (-not $val) {
+        $warns += ("line " + $no + ": gate-root is empty -- ignoring it, MCGATE_ROOT / the default root is used")
+        continue
+      }
+      if (-not (Test-GateConfRoot $val)) {
+        $warns += ("line " + $no + ": gate-root '" + $val + "' is not usable (bad path or missing drive) -- ignoring it")
+        continue
+      }
+      $vals[$key] = $val
+      continue
+    }
+    # 数字键的最小值：hold/timeout 至少要 1 分钟/秒，其余 0 起（0 = 关）。
+    $min = 0
+    switch ($key) {
+      'hold'           { $min = 1 }
+      'timeout'        { $min = 1 }
+      'visual-slots'   { $min = 0 }
+      'headless-slots' { $min = 0 }
+      'idle-min'       { $min = 0 }
+      'boot-grace-min' { $min = 0 }
+    }
+    $n = 0
+    if (-not [int]::TryParse($val, [ref]$n)) {
+      $warns += ("line " + $no + ": " + $key + " = '" + $val + "' is not an integer -- keeping the built-in default " + $script:GateDefaults[$key])
+      continue
+    }
+    if ($n -lt $min) {
+      $warns += ("line " + $no + ": " + $key + " = " + $n + " is below its minimum " + $min + " -- keeping the built-in default " + $script:GateDefaults[$key])
+      continue
+    }
+    $vals[$key] = $n
+  }
+  return [pscustomobject]@{ Found = $true; Values = $vals; Warns = $warns; Path = $path }
+}
+
+$script:GateConf = Read-GateConf
+# --json 时不往 stdout 打 WARN（否则 JSON 前面多出几行就没法给脚本解析了）；
+# 那几行改成 JSON 里的 confWarns 字段，机器照样看得见。
+if (-not $Json) { foreach ($w in $script:GateConf.Warns) { Write-Host ("WARN   conf " + $w) } }
+# 命令行优先：param 里写死的默认值就是内置默认，主人没在命令行给的键才轮到 conf。
+foreach ($k in @($script:GateConf.Values.Keys)) {
+  $p = $script:GateConfParam[$k]
+  if ($p) {
+    $bound = $false
+    foreach ($bn in @($PSBoundParameters.Keys)) { if ([string]$bn -ieq $p) { $bound = $true; break } }
+    if ($bound) { continue }
+  }
+  $v = $script:GateConf.Values[$k]
+  switch ($k) {
+    'visual-slots'   { $VisualSlots = [int]$v }
+    'headless-slots' { $HeadlessSlots = [int]$v }
+    'hold'           { $Hold = [int]$v }
+    'idle-min'       { $IdleMin = [int]$v }
+    'boot-grace-min' { $BootGraceMin = [int]$v }
+    'timeout'        { $Timeout = [int]$v }
+  }
+}
+# status 上一行 config：把「此刻真正生效的默认值」和「它从哪来」摊开，改完 conf 一眼看出来。
+$idleTxt = if ($IdleMin -gt 0) { ("idle-min=" + $IdleMin + " (reclaim at " + ($IdleMin * 60) + "s)") } else { "idle-min=0 (off)" }
+$script:GateConfLine = ($idleTxt + "  boot-grace-min=" + $BootGraceMin + "  hold=" + $Hold + "  timeout=" + $Timeout + "  visual-slots=" + $VisualSlots + "  headless-slots=" + $HeadlessSlots)
+
+# 根目录选法：MCGATE_ROOT 优先（自检与临时假根靠它）；其次 conf 里的 gate-root；
+# 再其次沿用旧版写死的那个根（本机已有活槽时不丢现场）；最后才是 %LOCALAPPDATA%\mc-dev-gate。
 $legacyRoot = "C:\Users\Administrator\.mc-dev-gate"
+$confRoot = ""
+if ($script:GateConf.Values.ContainsKey("gate-root")) { $confRoot = [string]$script:GateConf.Values["gate-root"] }
+$root = $env:MCGATE_ROOT
+if (-not $root -and $confRoot) {
+  if (Test-GateRootDir $confRoot) { $root = $confRoot }
+  else { Write-Host ("WARN   conf gate-root '" + $confRoot + "' cannot be created -- falling back to the default root") }
+}
 if (-not $root -and (Test-Path -LiteralPath $legacyRoot)) { $root = $legacyRoot }
 if (-not $root) {
   $base = $env:LOCALAPPDATA
@@ -392,6 +559,11 @@ function Get-McProcessCounts {
 }
 
 function Show-Status([string[]]$slots, [string]$k) {
+  # conf 从哪来：找到文件就报路径，没找到就报 missing，方便一眼排查「改了没生效」。
+  $confSrc = "built-in defaults (no mcgate.conf next to mcgate.ps1)"
+  if ($script:GateConfPath) {
+    if ($script:GateConf.Found) { $confSrc = $script:GateConf.Path } else { $confSrc = ("missing: " + $script:GateConfPath) }
+  }
   if ($Json) {
     $items = @()
     foreach ($s in $slots) {
@@ -420,12 +592,30 @@ function Show-Status([string[]]$slots, [string]$k) {
       })
     }
     $cnt = Get-McProcessCounts
-    $doc = [ordered]@{ ok = $true; root = $root; kind = $k; slots = $items; clients = $cnt.Clients; tests = $cnt.Tests }
+    $doc = [ordered]@{
+      ok = $true
+      root = $root
+      kind = $k
+      conf = $confSrc
+      confWarns = @($script:GateConf.Warns)
+      defaults = [ordered]@{
+        idleMin = $IdleMin
+        bootGraceMin = $BootGraceMin
+        hold = $Hold
+        timeout = $Timeout
+        visualSlots = $VisualSlots
+        headlessSlots = $HeadlessSlots
+      }
+      slots = $items
+      clients = $cnt.Clients
+      tests = $cnt.Tests
+    }
     Write-Output ($doc | ConvertTo-Json -Depth 6 -Compress)
     return
   }
   Write-Output ("gate root : " + $root)
   Write-Output ("kind      : " + $k)
+  Write-Output ("config    : " + $confSrc + "  " + $script:GateConfLine)
   foreach ($s in $slots) {
     $dir = Join-Path $root $s
     if (Test-Path $dir) {
@@ -681,9 +871,16 @@ switch ($Action.ToLower()) {
     Write-Output "  mcgate renew   --holder <name> [--hold <minutes>]"
     Write-Output "  mcgate release --holder <name> [--kind ...] [--force]"
     Write-Output ""
-    Write-Output "  gate root : %MCGATE_ROOT% if set; else %LOCALAPPDATA%\mc-dev-gate"
+    Write-Output "  gate root : %MCGATE_ROOT% if set; else gate-root from bin\mcgate.conf; else %LOCALAPPDATA%\mc-dev-gate"
     Write-Output "              (on a machine that already has <user home>\.mc-dev-gate, that old root is kept"
     Write-Output "               so slots acquired before this change are not lost). All slots live under the root."
+    Write-Output ""
+    Write-Output "  bin\mcgate.conf : optional 'KEY = value' file sitting next to mcgate.ps1 (git-ignored, per machine)."
+    Write-Output "              It supplies the defaults for every knob below; the command line still wins over it."
+    Write-Output "              Keys: visual-slots, headless-slots, hold, idle-min, boot-grace-min, timeout, gate-root."
+    Write-Output "              A missing / unreadable / malformed conf only prints a WARN and keeps the built-in"
+    Write-Output "              defaults -- a broken conf never stops the gate. Edit + save is enough: the next"
+    Write-Output "              mcgate command reads it, nothing to restart."
     Write-Output ""
     Write-Output "  visual   = 1 slot (--visual-slots N)  : ./gradlew runClient (opens a window, ~2.5GB; 同时只允许一个客户端，第二个请求自动排队)"
     Write-Output "  headless = 2 slots (--headless-slots N): ./gradlew runData | runGameTestServer (no window, ~1.5GB)"
@@ -691,7 +888,7 @@ switch ($Action.ToLower()) {
     Write-Output "  --visual-slots N   : number of visual slots (default 1). Each slot is one window."
     Write-Output "  --headless-slots N : number of headless slots (default 2)."
     Write-Output "  --idle-min N : reclaim a slot whose client has made no aiscaffold request for N minutes"
-    Write-Output "                 (default 4, 0 = off). Needs --run-dir so the stamp file can be found."
+    Write-Output "                 (default 3, 0 = off; overridable in bin\mcgate.conf as idle-min). Needs --run-dir so the stamp file can be found."
     Write-Output "  --boot-grace-min N : a slot whose client has never written a stamp keeps the slot for N"
     Write-Output "                 minutes before --idle-min applies (default 10; covers a cold build + boot)."
     Write-Output "  --run-dir D  : the client run dir holding aiscaffold-activity.txt (usually <worktree>\run)"

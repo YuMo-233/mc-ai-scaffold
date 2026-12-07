@@ -28,6 +28,9 @@ bin/*
 !bin/mcgate.ps1
 !bin/mcgate.cmd
 !bin/mcgate-selftest.ps1
+# 门的本机默认参数（槽数/占坑时长/空闲回收/根目录）：跟机器走，不进仓库。
+# 仓库只留脚本；有人 clone 下来时缺这个文件也照常跑（脚本内置默认值兜底）。
+bin/mcgate.conf
 !**/src/**/bin/
 
 ### VS Code ###
