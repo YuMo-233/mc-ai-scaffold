@@ -60,6 +60,12 @@ public final class InputInjector {
 
     private static Map<String, Object> tapInternal(int x, int y, int button) throws Exception {
         Minecraft minecraft = Minecraft.getInstance();
+        // AI 的 tap 先落逻辑光标并派发 mouseMoved：点击位置与悬停状态指向同一个点，
+        // 全程不触碰系统光标。
+        ClientThread.callOnClient(() -> {
+            LogicalCursor.moveToGui(Minecraft.getInstance(), x, y);
+            return null;
+        });
         Screen screen = ClientThread.callOnClient(() -> Minecraft.getInstance().screen);
         String mode;
         Boolean eventPress = null;
@@ -155,6 +161,8 @@ public final class InputInjector {
             return out;
         }
         ClientThread.callOnClient(() -> {
+            // 起点同样先落逻辑光标：拖拽前的悬停位置与按下位置一致。
+            LogicalCursor.moveToGui(Minecraft.getInstance(), x1, y1);
             Screen current = Minecraft.getInstance().screen;
             if (current != null) {
                 current.mouseClicked(x1, y1, KeyCodes.MOUSE_LEFT);
@@ -173,6 +181,9 @@ public final class InputInjector {
             lastX = currentX;
             lastY = currentY;
             ClientThread.callOnClient(() -> {
+                // 每段先写逻辑光标并派发 mouseMoved，再派发 dragged；
+                // 系统光标仍然零触碰。
+                LogicalCursor.moveToGui(Minecraft.getInstance(), currentX, currentY);
                 Screen current = Minecraft.getInstance().screen;
                 if (current != null) {
                     current.mouseDragged(currentX, currentY, KeyCodes.MOUSE_LEFT, dragX, dragY);

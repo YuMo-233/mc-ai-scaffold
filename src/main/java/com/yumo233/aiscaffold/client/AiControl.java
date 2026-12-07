@@ -87,6 +87,18 @@ public final class AiControl {
         return STATE == State.AI;
     }
 
+    /**
+     * {@code MouseHandlerMixin} 在 AI 态取消 human 按下时调用的接管入口。
+     *
+     * <p>只认「按下」（action == 1），与原来 NeoForge 事件层的判定一致；
+     * 命中与否由 {@link #tryTakeover()} 决定，未命中的点击照样被整体取消。
+     */
+    public static void onNativeMousePress(int action) {
+        if (action == 1 /* GLFW_PRESS */) {
+            tryTakeover();
+        }
+    }
+
     /** 是否允许 AI 输入（HUMAN 下一律拒绝，且不会自动抢回）。 */
     public static void requireAi(String action) {
         if (STATE == State.HUMAN) {
@@ -119,17 +131,27 @@ public final class AiControl {
             return STATE;
         }
         if (target == State.AI) {
-            ClientThread.runOnClient(AiControl::releaseMouseIfGrabbed);
+            // 先切状态再动指针：进 AI 后的 releaseMouse 会被 InputConstants 拦截成
+            // 「只切 cursor mode」，不会把系统光标拽到正中。
+            logSwitch(target, "外部请求切换控制权");
+            ClientThread.runOnClient(() -> {
+                LogicalCursor.activate(Minecraft.getInstance());
+                releaseMouseIfGrabbed();
+            });
         } else {
+            logSwitch(target, "外部请求切换控制权");
+            LogicalCursor.deactivate();
             ClientThread.runOnClient(AiControl::grabMouseIfIdle);
         }
-        logSwitch(target, "外部请求切换控制权");
         return STATE;
     }
 
     private static void enterAi(String action) {
-        ClientThread.runOnClient(AiControl::releaseMouseIfGrabbed);
         logSwitch(State.AI, "首次 AI 调用(" + action + ")自动接管");
+        ClientThread.runOnClient(() -> {
+            LogicalCursor.activate(Minecraft.getInstance());
+            releaseMouseIfGrabbed();
+        });
     }
 
     private static synchronized void logSwitch(State next, String reason) {
@@ -283,24 +305,40 @@ public final class AiControl {
         if (!hitTest(mc)) {
             return false;
         }
+        // 先切状态再还原：HUMAN 态的 grabMouse 是原版行为，系统光标本来就该归人类。
+        logSwitch(State.HUMAN, "人类点击接管按钮");
+        LogicalCursor.deactivate();
         ClientThread.runOnClient(AiControl::grabMouseIfIdle);
-        // 本方法只会在客户端线程被调用（ScreenEvent.MouseButtonPressed.Pre），
+        // 本方法只会在客户端线程被调用（MouseHandler 回调入口），
         // 所以直接播，不需要再套一层 ClientThread.runOnClient
         playSound(SoundEvents.UI_BUTTON_CLICK.value(), 1.0F, 1.0F, "takeover-click");
-        logSwitch(State.HUMAN, "人类点击接管按钮");
         return true;
     }
 
-    /** 人类当前鼠标位置（GUI 缩放坐标）是否落在接管按钮上。 */
+    /**
+     * 人类真鼠标位置（断流旁路坐标）是否落在接管按钮上。
+     *
+     * <p>AI 态非注入期 {@code MouseHandler.xpos/ypos} 跟的是逻辑光标，不再代表
+     * 人类手里的鼠标；这里必须用 mixin 旁路，否则接管按钮点不动。
+     * mixin 缺失时退回 MouseHandler 当前值（旧部署语义）。
+     */
     public static boolean hitTest(Minecraft mc) {
         if (mc.getWindow() == null || mc.mouseHandler == null) {
             return false;
         }
-        double scaleX = (double) mc.getWindow().getGuiScaledWidth() / mc.getWindow().getScreenWidth();
-        double scaleY = (double) mc.getWindow().getGuiScaledHeight() / mc.getWindow().getScreenHeight();
-        double guiX = mc.mouseHandler.xpos() * scaleX;
-        double guiY = mc.mouseHandler.ypos() * scaleY;
-        return TakeoverOverlay.isInside(guiX, guiY, mc.getWindow().getGuiScaledWidth());
+        double nativeX;
+        double nativeY;
+        if (mc.mouseHandler instanceof MouseCursorTarget target && target.aiscaffold$hasNativePosition()) {
+            nativeX = target.aiscaffold$nativeX();
+            nativeY = target.aiscaffold$nativeY();
+        } else {
+            nativeX = mc.mouseHandler.xpos();
+            nativeY = mc.mouseHandler.ypos();
+        }
+        return MouseFocusRules.takeoverHitTest(
+                nativeX, nativeY,
+                mc.getWindow().getScreenWidth(), mc.getWindow().getScreenHeight(),
+                mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
     }
 
     /**
@@ -325,7 +363,7 @@ public final class AiControl {
     }
 
     // ==================================================================
-    // 每 tick 收尾：AI 态保证指针已释放，HUMAN 态保证指针已锁定
+    // 每 tick 收尾：只同步逻辑光标，不再每 tick 抓/放指针
     // ==================================================================
 
     public static void onClientTick(ClientTickEvent.Post event) {
@@ -334,13 +372,9 @@ public final class AiControl {
             return;
         }
         if (STATE == State.AI) {
-            if (mc.mouseHandler.isMouseGrabbed()) {
-                mc.mouseHandler.releaseMouse();
-            }
-        } else if (STATE == State.HUMAN) {
-            if (mc.screen == null && mc.getOverlay() == null && !mc.mouseHandler.isMouseGrabbed()) {
-                mc.mouseHandler.grabMouse();
-            }
+            // 每 tick 把逻辑光标写回 MouseHandler 字段。不调 releaseMouse/grabMouse：
+            // 反复抓放正是把系统光标拽来拽去的元凶；不转视角由回调入口断流保证。
+            LogicalCursor.tick(mc);
         }
         updateHover(mc);
     }
