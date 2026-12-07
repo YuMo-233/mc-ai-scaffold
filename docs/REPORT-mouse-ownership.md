@@ -212,12 +212,23 @@ Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
 下载 aiscaffold-jar 产物实测：
 jar_bytes   = 239815
 class_count = 91
+
+run 47837229932（d276395 焦点修复）
+Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
+（build 51s、windows-selftest 103s）
+
+run 47838280690（8323ac5 焦点门禁记录）
+Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
+（build 56s、windows-selftest 101s）
+下载 aiscaffold-jar 产物实测：
+jar_bytes   = 243126
+class_count = 93（新增 WindowFocusSync、MinecraftFocusMixin 两个类）
 ```
 
-jar 内 `aiscaffold.mixins.json` 的 `client` 数组：
+jar 内 `aiscaffold.mixins.json` 的 `client` 数组（`8323ac5` CI 产物实测）：
 
 ```json
-["MouseHandlerMixin","InputConstantsMixin","AbstractContainerScreenMixin",
+["MouseHandlerMixin","InputConstantsMixin","MinecraftFocusMixin","AbstractContainerScreenMixin",
  "GuiGraphicsTooltipMixin","BackupConfirmScreenMixin",
  "ConfirmExperimentalFeaturesScreenMixin","AccessibilityOnboardingScreenMixin"]
 ```
@@ -241,6 +252,14 @@ windows-selftest  pass 1m47s
 run 47826051468（9dda95f 报告记录后）
 build             pass 51s
 windows-selftest  pass 1m35s
+
+run 47837229932（d276395 焦点修复后）
+build             pass 51s
+windows-selftest  pass 1m43s
+
+run 47838280690（8323ac5 焦点门禁记录后）
+build             pass 56s
+windows-selftest  pass 1m41s
 ```
 
 ### MO3 无头单测：**PASS（CI）**
@@ -255,6 +274,10 @@ windows-selftest  pass 1m35s
 - 光标模式修复 run `47826040132`：`Unit tests` 步骤 `conclusion=success`；新增
   `MouseFocusRulesTest.aiNeverCapturesSystemCursor` 在该步骤编译并执行，覆盖 AI 的
   `GLFW_CURSOR_DISABLED`/`GLFW_CURSOR_NORMAL` 请求都压成 NORMAL、HUMAN 原样透传。
+- 焦点修复 run `47838280690`：CI 日志 `> .* PASSED` 计数 **63** 条全过；
+  `MouseFocusRulesTest` 19 条（新增 `onlyFocusedHumanInWorldWithoutScreenMayCapture`、
+  `cursorModeFollowsFocusAndOwnership`、`regrabOnlyHumanInWorldWithoutScreen`，
+  覆盖「唯一放行捕获组合」、按焦点/所有权重判模式、聚焦重抓仅限 HUMAN 世界无界面）。
 
 测试覆盖：
 
@@ -293,7 +316,8 @@ OS 位置 10 条全程不变。
 
 ### MO9 文档：**PASS**
 
-- 新建 `CONTEXT.md`：只含 AI 态、HUMAN 态、逻辑光标、人类断流、系统光标零触碰、接管按钮六个术语。
+- 新建 `CONTEXT.md`：含 AI 态、HUMAN 态、逻辑光标、人类断流、系统光标零触碰、接管按钮、
+  前台/后台、失焦释放八个术语。
 - 新建 `docs/adr/0001-mouse-ownership.md`：记录旧方案失败原因、所有权决策、四个备选方案与代价。
 - 原 `GATES.md` 的 MO1 ~ MO10 与 MO-FP 段已完整迁入本报告「门禁」一节；按 main 的规则不再把 `GATES.md` 纳入 git。
 - `README.md` 鼠标段改为所有权语义，并修正 `/api/input/move` 的坐标说明为窗口屏幕像素。
@@ -363,7 +387,7 @@ EXPECT：系统光标保持自由可见，不被游戏捕获或锁定在窗口�
   `0x34003`/`0x34001` 都得到 `0x34001`，HUMAN 请求保持原值。
 - 本地构建：`./gradlew build -x test` -> `BUILD SUCCESSFUL in 6s`；
   jar 更新为 239727 bytes，已同步 `run/mods/aiscaffold-1.0.0.jar`。
-- 云单测与云构建：见下文 MO2/MO3 的 `c9165bd` 轮结果。
+- 云单测与云构建：见下文 MO2/MO3 的 `d276395`/`8323ac5` 轮结果。
 
 ### MO-FOCUS-1 后台启动不抢鼠标：**未跑（窗口未派发）；代码缺陷已修**
 
