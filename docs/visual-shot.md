@@ -26,7 +26,7 @@ jobs:
 ```
 
 - 版本一律写 `@<tag>`（如 `visual-v1`），不写 `@main`；workflow 内部取工具脚本也用同一个 ref。
-- 工具脚本只从 `.ci-visual/` 引用，**不要拷进调用方仓库**（拷进去就会多份漂移）。
+- 工具脚本只从 `ci-visual/` 引用，**不要拷进调用方仓库**（拷进去就会多份漂移）。
 - 产物目录由 workflow 固定为 `ci-visual-out/<scene>/`，调用方只给 `scene`，不许自己指路径。
 
 ## 输入
@@ -51,7 +51,7 @@ jobs:
 
 ## 场景脚本可用的环境与函数
 
-`lib.sh`（`.ci-visual/.github/visual/lib.sh`）提供：
+`lib.sh`（`ci-visual/.github/visual/lib.sh`）提供：
 
 - 目录：`VB_OUT_DIR`、`VB_SHOT_DIR`、`VB_RUN_DIR`、`VB_TIMING_FILE`；
 - HTTP：`vb_get` / `vb_post` / `vb_call` / `vb_cmd`（client.command）/ `vb_server_cmd`（`mc.runCommand`）/ `vb_shot <file>` / `vb_wait_client`；

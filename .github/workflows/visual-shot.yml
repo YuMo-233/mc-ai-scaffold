@@ -9,9 +9,9 @@ name: visual-shot
 #   2. 自己的场景脚本（固定种子/机位/指令序列），路径由 scenario 输入传入
 #
 # 约定：
-#   - 工具层只从这里（.ci-visual/）引用，**不许把脚本拷进调用方仓库**（拷进去就会三份漂移）。
+#   - 工具层只从这里（ci-visual/）引用，**不许把脚本拷进调用方仓库**（拷进去就会三份漂移）。
 #   - 输出目录由本 workflow 固定为 ci-visual-out/<scene>/，调用方只给 scene 名。
-#   - 两次 checkout 分开：调用方在 $GITHUB_WORKSPACE（跑它的 gradlew），脚手架在 .ci-visual（工具）。
+#   - 两次 checkout 分开：调用方在 $GITHUB_WORKSPACE（跑它的 gradlew），脚手架在 ci-visual（工具）。
 
 on:
   workflow_call:
@@ -95,7 +95,7 @@ env:
   VB_OUT_DIR: ${{ github.workspace }}/ci-visual-out/${{ inputs.scene }}
   VB_SHOT_DIR: ${{ github.workspace }}/ci-visual-out/${{ inputs.scene }}/shots
   VB_RUN_DIR: ${{ github.workspace }}/run
-  VB_LIB_DIR: ${{ github.workspace }}/.ci-visual/.github/visual
+  VB_LIB_DIR: ${{ github.workspace }}/ci-visual/.github/visual
   VB_TIMING_FILE: ${{ github.workspace }}/ci-visual-out/${{ inputs.scene }}/timing.tsv
   VB_GRADLE_TASK: ${{ inputs.run_client_task }}
   VB_CLIENT_ARGS: ${{ inputs.client_args }}
@@ -129,7 +129,7 @@ jobs:
         with:
           repository: YuMo-233/mc-ai-scaffold
           ref: ${{ inputs.scaffold_ref }}
-          path: .ci-visual
+          path: ci-visual
 
       - name: Setup JDK
         uses: actions/setup-java@v4
@@ -156,8 +156,8 @@ jobs:
           set -euo pipefail
           chmod +x gradlew
           sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
-          chmod +x .ci-visual/gradlew
-          sed -i '/^org\.gradle\.java\.home=/d' .ci-visual/gradle.properties
+          chmod +x ci-visual/gradlew
+          sed -i '/^org\.gradle\.java\.home=/d' ci-visual/gradle.properties
 
       - name: 准备软件渲染环境（Xvfb + llvmpipe）
         run: bash "$VB_LIB_DIR/headless.sh"
@@ -172,8 +172,8 @@ jobs:
       - name: 构建工具层（aiscaffold jar）
         run: |
           set -euo pipefail
-          (cd .ci-visual && ./gradlew build --console=plain)
-          JAR=$(ls .ci-visual/build/libs/aiscaffold-*.jar | head -1)
+          (cd ci-visual && ./gradlew jar --console=plain)
+          JAR=$(ls ci-visual/build/libs/*.jar | grep -v -e sources -e javadoc | head -1)
           echo "aiscaffold jar: $JAR ($(stat -c%s "$JAR") B)"
           cp "$JAR" "$VB_RUN_DIR/mods/"
 
@@ -229,7 +229,7 @@ jobs:
           for png in "$VB_SHOT_DIR"/*.png; do
             {
               echo "== $(basename "$png")"
-              python3 .ci-visual/.github/visual/png_stats.py "$png" || echo "【统计失败】$png"
+              python3 ci-visual/.github/visual/png_stats.py "$png" || echo "【统计失败】$png"
             } >>"$OUT"
           done
           cat "$OUT"
