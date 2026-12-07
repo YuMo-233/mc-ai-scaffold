@@ -3,7 +3,10 @@ package com.yumo233.aiscaffold.config;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 /**
- * 模组配置（{@code config/aiscaffold.toml}）。
+ * 模组配置（{@code config/aiscaffold-common.toml}）。
+ *
+ * <p>文件名里的 {@code -common} 是 NeoForge 按 {@code <modid>-<类型>.toml} 生成的，
+ * 不是随便起的；完整绝对路径用游戏内 {@code /aiscaffold config} 查。
  *
  * <p>注意：NeoForge 在 {@code ModConfig} 真正加载完成前拿到的 {@code ConfigValue} 可能是
  * 未初始化状态，所以运行时统一走 {@link #snapshot()} —— 一份在

@@ -5,6 +5,7 @@ import com.yumo233.aiscaffold.builtin.ServerFunctions;
 import com.yumo233.aiscaffold.builtin.WorldFunctions;
 import com.yumo233.aiscaffold.command.ScaffoldCommand;
 import com.yumo233.aiscaffold.config.ScaffoldConfig;
+import com.yumo233.aiscaffold.config.ScaffoldConfigReport;
 import com.yumo233.aiscaffold.core.FunctionRegistry;
 import com.yumo233.aiscaffold.core.ScaffoldServer;
 
@@ -14,6 +15,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
@@ -41,7 +43,7 @@ public final class AiScaffoldMod {
     public static final Logger LOGGER = LogUtils.getLogger();
 
     public AiScaffoldMod(IEventBus modEventBus, ModContainer modContainer) {
-        // 配置：config/aiscaffold.toml，端口 / 开关 / token / 任务上限
+        // 配置：config/aiscaffold-common.toml（NeoForge 按 <modid>-common.toml 生成），端口 / 开关 / token / 任务上限
         modContainer.registerConfig(ModConfig.Type.COMMON, ScaffoldConfig.SPEC);
 
         // 别的模组在 FMLCommonSetupEvent 之前就能注册函数，所以内置函数在这里就注册好
@@ -82,6 +84,10 @@ public final class AiScaffoldMod {
     // ------------------------------------------------------------------
 
     private void onCommonSetup(FMLCommonSetupEvent event) {
+        // 配置文件到底在哪：物理客户端 / 专用服务端都会跑到这里，路径现取 FMLPaths.CONFIGDIR，
+        // 不写死任何盘符或用户名。NeoForge 的 Config loading 在本事件之前已经完成
+        // （CommonModLoader.begin 里 loadConfigs 先跑），所以这时 aiscaffold-common.toml 通常已经写出。
+        LOGGER.info(ScaffoldConfigReport.startupLine(FMLPaths.CONFIGDIR.get()));
         LOGGER.info("AI Scaffold common setup 完成，已注册函数 {} 个", FunctionRegistry.instance().size());
     }
 

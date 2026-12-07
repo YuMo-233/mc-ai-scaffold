@@ -94,7 +94,7 @@ public final class HttpApiServer implements HttpHandler {
             return true;
         } catch (BindException e) {
             LOGGER.warn("[AI Scaffold] 端口 {} 已被占用，本地 HTTP 服务没有启动。"
-                    + "游戏照常运行；换端口可以用 -Daiscaffold.port=xxxx 或改 config/aiscaffold.toml。", requestedPort);
+                    + "游戏照常运行；换端口可以用 -Daiscaffold.port=xxxx 或改 config/aiscaffold-common.toml。", requestedPort);
             cleanup();
             return false;
         } catch (IOException e) {

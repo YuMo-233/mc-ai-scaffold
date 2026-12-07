@@ -76,7 +76,7 @@ public final class AiscaffoldClient {
 
     /**
      * 第一次有界面初始化时拉起 HTTP。放在这里而不是构造器里，是因为此时
-     * {@code config/aiscaffold.toml} 一定已经加载完，端口/token 都是用户配置的值。
+     * {@code config/aiscaffold-common.toml} 一定已经加载完，端口/token 都是用户配置的值。
      */
     private static void onScreenInit(ScreenEvent.Init.Post event) {
         if (httpKickstarted) {

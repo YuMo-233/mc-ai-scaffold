@@ -15,7 +15,7 @@ AI Scaffold 就是那个统一入口：
 
 - **函数注册表**：任何模组把自己的能力注册成一个具名函数（带参数 schema），AI 就能发现并调用它。
 - **本地 HTTP 接口**：`127.0.0.1` 上开一个小 HTTP 服务，外部脚本 / AI / curl 都能查状态、调函数、定时任务。
-- **游戏内指令**：`/scaffold list | call | state | schedule | cancel`，人在游戏里也能手动试。
+- **游戏内指令**：`/scaffold list | call | state | schedule | cancel | config`（同一棵树也挂在 `/aiscaffold` 下），人在游戏里也能手动试。
 - **调度器**：`schedule` 一个函数在 N tick 后执行，或每 N tick 重复执行。
 - **内置世界函数**：查方块、改方块、批量填充、列实体、列玩家、传送、执行原版命令、快进 tick 等。
 
@@ -58,6 +58,31 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 对应的函数名是 `client.cursor`（无参）与 `client.move`（参数 `x`、`y`），也能走 `/api/call` 调。
 注意 `POST /api/input/move` 只管光标位置，要真的点一下请用 `/api/input/tap`。
+
+## 配置文件在哪
+
+配置文件**不叫** `aiscaffold.toml` —— NeoForge 按 `<modid>-common.toml` 落盘，所以真实文件名是 **`aiscaffold-common.toml`**。目录看你是谁：
+
+| 你是什么身份 | 文件绝对在哪里 |
+| --- | --- |
+| 玩家 / 整合包 | `.minecraft/config/aiscaffold-common.toml`（Windows 官方启动器默认 `C:\Users\<你>\AppData\Roaming\.minecraft\config\`） |
+| 开发工作区 | `<工作区>/run/config/aiscaffold-common.toml` |
+
+两个不用翻目录的查法：
+
+- 游戏里敲 **`/aiscaffold config`**（等价写法 `/scaffold config`）：一行一条打印配置目录的绝对路径、这个文件的绝对路径和「存不存在」、每个开关现在生效的值，以及哪些改动要重启、哪些保存就生效。
+- 启动日志里也有一行：`[AI Scaffold] 配置文件目录：…，aiscaffold-common.toml：…`，客户端和专用服务端都会打（路径现取，跟着你的游戏目录走，不写死盘符）。
+
+**同一个 config 目录里还躺着一堆别家的配置**，认准自己那份，别改错（各家归各家仓库管，本仓库只管 `aiscaffold-common.toml`）：
+
+| 文件 | 归谁 |
+| --- | --- |
+| `aiscaffold-common.toml` | 本项目（AI Scaffold） |
+| `yumoai-server.toml` / `yumoai-client.toml` | YuMoAI 引擎（`yumoai`） |
+| `worldbox-common.toml` / `worldbox-client.toml` | WorldBox |
+| `apricityui_config.toml` | ApricityUI（界面库） |
+
+改完怎么生效：保存文件即可，NeoForge 会自己重载，不用手动 `/reload`；只有 `[http]` 的 `enabled` / `port` / `token` 需要重启客户端或服务端（HTTP 服务是启动阶段才拉起的，端口在那一步绑死 `127.0.0.1`）。
 
 ## 一条指令起客户端（`bin/mcadb launch`）
 
