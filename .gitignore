@@ -62,3 +62,6 @@ docs/debug_shots/
 ### 真机验证时重定向到仓库根的 run 日志（不入库） ###
 run-client*.log
 run-server*.log
+
+# 门禁细则只在各机器本地维护，不入库（主人 2026-12-07 拍板）
+GATES.md
