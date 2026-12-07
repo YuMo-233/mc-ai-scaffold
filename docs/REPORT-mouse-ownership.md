@@ -5,14 +5,22 @@
 - 日期：2026-12-07
 - 客户端端口：`25703`
 - 实现提交：`254c9da 鼠标所有权模型`
+- MO-OSCUR 修复提交：`c9165bd 修正AI光标模式`
 
 ## 结论
 
 核心实现、完整云构建、无头单测、云自检和文档已完成。首轮 CI 只有一处测试期望写错，已在
-`f6fe92d` 修正；第二轮 CI `build` 与 `windows-selftest` 全绿，59 条单测全过。真机门禁
-MO4 ~ MO8 与新增第一人称门禁 **未跑（等槽）**：按协调者的槽位调度，当前这一组只做了
-旧 jar 基线探针，随后立即停客户端放槽；修复版客户端不再自行启动，等下一次窗口。下面
-逐条写清已跑命令、实际读数和未跑原因，没有把未跑项写成通过。
+`f6fe92d` 修正；第二轮 CI `build` 与 `windows-selftest` 全绿，59 条单测全过。协调者新增
+MO-OSCUR 后，代码审查确认旧实现有一个真缺陷：AI 态在世界内仍把 vanilla 的
+`GLFW_CURSOR_DISABLED` 原样下发，这个模式会隐藏并捕获系统光标；仅跳过
+`glfwSetCursorPos` 不足以保证系统光标自由。修复提交 `c9165bd` 把 AI 态 cursor mode
+一律压成 `GLFW_CURSOR_NORMAL`（HUMAN 原样透传），并新增单测
+`MouseFocusRulesTest.aiNeverCapturesSystemCursor`。
+
+真机门禁 MO4 ~ MO8、MO-FP、MO-OSCUR 本轮 **未跑**：拿到独占窗口时可用内存只有
+2.35GB，低于协调者定的 2.6GB 启动门槛；窗口剩余约 8 分钟，不足以完成约 4 分钟启动加
+六条门禁。按要求没有硬起客户端，20:58 前不占槽。下面逐条写清已跑命令、实际读数和
+未跑原因，没有把未跑项写成通过。
 
 ## 环境与准备
 
@@ -147,6 +155,11 @@ restored   cursor=900,250 yaw=0.0 pitch=0.0 grabbed=false mouse=296.0,6.5
   - EXPECT: yaw/pitch 数值完全不变；OS 光标停在人为摆放的位置，不被拉回窗口中心；`/api/input/cursor` 的 `physicalX/physicalY` 跟随人类位置而逻辑 x/y 不动
   - CWD: .
 
+- [ ] MO-OSCUR: AI 态点进世界窗口，系统光标不得被捕获、视角不得转
+  - CHECK: AI 态且游戏内没有打开任何 Screen 时，真人用 OS 级点击把鼠标点进游戏窗口；随后用 `Cursor.Position` 在窗口内移动并采样 `/api/state` 的 yaw/pitch、`/api/input/cursor`、`/api/control`，再用 OS 级点击顶部接管胶囊
+  - EXPECT: 系统光标保持自由可见，不被游戏捕获或锁定在窗口内；移动鼠标时 yaw/pitch 完全不变；顶部接管按钮仍可点并切到 human；`GLFW_CURSOR_DISABLED` 不得出现在 AI 态任何路径
+  - CWD: .
+
 ## 门禁实际读数
 
 ### MO1 构建与产物：**PASS**
@@ -277,22 +290,61 @@ ram free=1.1GB
 但此刻全局 `visual-1 free / clients 0` 不成立，原因是后续任务正常占用。Git 工作区在
 报告提交前仅有本报告改动，临时探针与日志摘录已删除。
 
-### MO-FP 第一人称 AI 态：**未跑（等槽）**
+### MO-FP 第一人称 AI 态：**未跑（可用内存低于门槛，窗口不足）**
 
-计划：第一人称世界内保持 AI 态，记录 `/api/state` 的 yaw/pitch 与 `Cursor.Position`；
-OS 级把鼠标从窗口中心移到四角再移回，持续 5 秒。期望 yaw/pitch 完全不变，OS 光标停在
-人为摆放的位置不被拉中心，逻辑 x/y 不动而 `physicalX/physicalY` 跟随人类。
+CHECK：第一人称世界内保持 AI 态，记录 `/api/state` 的 yaw/pitch 与 `Cursor.Position`；
+OS 级把鼠标从窗口中心移到四角再移回，持续 5 秒。
 
-## 未跑原因与后续
+EXPECT：yaw/pitch 完全不变，OS 光标停在人为摆放的位置不被拉中心，逻辑 x/y 不动而
+`physicalX/physicalY` 跟随人类。
 
-协调者 16:06 通知：槽位调度改为拍完即放，未跑门禁不要硬凑，写「未跑（等槽）」；槽空后
-先给扩容线 15 分钟、画面图标 10 分钟，本任务排第三，等通知再起。因此修复版客户端一次
-都没有启动，MO4 ~ MO8、MO-FP 均无真机读数，MO2/MO3 等 PR 与 CI。
+实际读数：无。20:48 可用内存 2.35GB，低于协调者定的 2.6GB 启动门槛；窗口到 20:58
+只剩约 8 分钟，不够启动加测试。按要求没有 acquire、没有起客户端。
+
+### MO-OSCUR AI 态点进窗口：**未跑（可用内存低于门槛，窗口不足）；代码缺陷已修**
+
+CHECK：AI 态且游戏内没有打开任何 Screen 时，真人用 OS 级点击把鼠标点进游戏窗口；
+随后用 `Cursor.Position` 在窗口内移动并采样 `/api/state` 的 yaw/pitch、
+`/api/input/cursor`、`/api/control`，再用 OS 级点击顶部接管胶囊。
+
+EXPECT：系统光标保持自由可见，不被游戏捕获或锁定在窗口内；移动鼠标时 yaw/pitch
+完全不变；顶部接管按钮仍可点并切到 human；`GLFW_CURSOR_DISABLED` 不得出现在 AI 态
+任何路径。
+
+实际读数：**未跑**，没有真机结论。但代码审查发现并修复了一个会直接违反 EXPECT 的真缺陷：
+
+- 缺陷：`InputConstantsMixin` 原来在 AI 态仍执行
+  `GLFW.glfwSetInputMode(window, GLFW_CURSOR, cursorValue)`。vanilla 世界内
+  `MouseHandler.grabMouse()` 传入的 `cursorValue` 是 `212995`（`GLFW_CURSOR_DISABLED`，
+  0x34003）。这个模式本身就会隐藏并捕获系统光标，所以「跳过 `glfwSetCursorPos`」
+  只能防住拽中心，防不住鼠标被游戏锁进窗口。
+- 修法：新增 `MouseFocusRules.cursorModeForAi(boolean ai, int requestedMode)`，
+  AI 态无论 vanilla 请求 NORMAL 还是 DISABLED 都返回
+  `GLFW_CURSOR_NORMAL`（0x34001），HUMAN 态原样透传。
+  `InputConstantsMixin` 改为下发该模式，系统光标位置仍然零触碰。
+- 提交：`c9165bd 修正AI光标模式`。
+- 单测：`MouseFocusRulesTest.aiNeverCapturesSystemCursor`，断言 AI 请求
+  `0x34003`/`0x34001` 都得到 `0x34001`，HUMAN 请求保持原值。
+- 本地构建：`./gradlew build -x test` -> `BUILD SUCCESSFUL in 6s`；
+  jar 更新为 239727 bytes，已同步 `run/mods/aiscaffold-1.0.0.jar`。
+- 云单测与云构建：见下文 MO2/MO3 的 `c9165bd` 轮结果。
+
+## 本轮窗口记录与后续
+
+- 19:43 与 20:09 两次 `mcadb.cmd launch --port 25703` 都在 HTTP 就绪前中断，
+  600 秒超时退出；最后一次自己的日志停在 `20:13:32` 的 mod discovery，
+  没有产生 `/api/health`。期间未抢槽、未杀别人的进程、未使用 `--no-gate`。
+- 20:35 协调者协调出 20:35 ~ 20:58 的独占窗口；20:48 实测可用内存 2.35GB，
+  低于 2.6GB 门槛，按指示没有硬起。槽保持 free，客户端 0，本任务没有占用。
+- 20:52 推送 `c9165bd` 到 `origin/YuMo/mouse-ownership`，工作区已清掉临时
+  gate 配置与 vanilla 源码抽取目录，`git status --short` 为空。
+- 20:58 窗口到点，槽按协调者安排交给画面图标线；本任务保持 ready，等下一个
+  按完整一轮计算的窗口。
 
 下一次窗口需要按顺序补：
 
 1. 启动修复 jar，建/进世界，进 AI，第一人称；
-2. MO-FP 先验主人补报的回归，再跑 MO4 ~ MO8；
+2. 先跑 MO-OSCUR 与 MO-FP（主人补报的回归和点进窗口的捕获问题），再跑 MO4 ~ MO8；
 3. 每条门禁保留命令输出、OS 光标采样、逻辑光标读数；截图只落盘不读回；
 4. 收工 stop，确认 `visual-1 free`、`mc clients running: 0`；
 5. 更新本报告的门禁勾选、实际读数与 PR 说明。
@@ -301,4 +353,4 @@ OS 级把鼠标从窗口中心移到四角再移回，持续 5 秒。期望 yaw/
 
 - `docs/screenshots/`：本轮未产生（未启动修复版客户端）。
 - OS 光标采样与 JSON 读数：见本文各段，均为当次命令实际输出。
-- 构建产物：`build/libs/aiscaffold-1.0.0.jar`（239573 bytes）。
+- 构建产物：`build/libs/aiscaffold-1.0.0.jar`（239727 bytes，`c9165bd`）。
