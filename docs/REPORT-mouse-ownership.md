@@ -8,10 +8,11 @@
 
 ## 结论
 
-核心实现、编译产物、无头测试代码和文档已完成。真机门禁 MO4 ~ MO8 与新增第一人称门禁
-**未跑（等槽）**：按协调者的槽位调度，当前这一组只做了旧 jar 基线探针，随后立即停客户端
-放槽；修复版客户端不再自行启动，等下一次窗口。下面逐条写清已跑命令、实际读数和未跑原因，
-没有把未跑项写成通过。
+核心实现、完整云构建、无头单测、云自检和文档已完成。首轮 CI 只有一处测试期望写错，已在
+`f6fe92d` 修正；第二轮 CI `build` 与 `windows-selftest` 全绿，59 条单测全过。真机门禁
+MO4 ~ MO8 与新增第一人称门禁 **未跑（等槽）**：按协调者的槽位调度，当前这一组只做了
+旧 jar 基线探针，随后立即停客户端放槽；修复版客户端不再自行启动，等下一次窗口。下面
+逐条写清已跑命令、实际读数和未跑原因，没有把未跑项写成通过。
 
 ## 环境与准备
 
@@ -84,19 +85,31 @@ restored   cursor=900,250 yaw=0.0 pitch=0.0 grabbed=false mouse=296.0,6.5
 
 ## 逐门禁
 
-### MO1 构建与产物：**PASS（编译部分）；完整 test 由 MO2 CI 覆盖**
+### MO1 构建与产物：**PASS**
 
-命令与读数：
+本地命令（按「单测只上 CI」的规矩加 `-x test`）：
 
 ```text
 ./gradlew build -x test --console=plain
 -> BUILD SUCCESSFUL in 1s（配置缓存复用，5 actionable tasks）
+本地 jar: build/libs/aiscaffold-1.0.0.jar = 239573 bytes
 
 unzip -l build/libs/aiscaffold-1.0.0.jar \
   | grep -E 'MouseHandlerMixin|InputConstantsMixin|aiscaffold.mixins.json'
 -> com/yumo233/aiscaffold/mixin/InputConstantsMixin.class   1453 bytes
 -> com/yumo233/aiscaffold/mixin/MouseHandlerMixin.class     3739 bytes
 -> aiscaffold.mixins.json                                    464 bytes
+```
+
+CI 完整构建（含测试）的实际读数：
+
+```text
+run 47782041716
+Unit tests -> BUILD SUCCESSFUL in 23s
+Datagen    -> BUILD SUCCESSFUL in 11s
+Build jar  -> BUILD SUCCESSFUL in 962ms
+jar_bytes  = 239661
+class_count = 91
 ```
 
 jar 内 `aiscaffold.mixins.json` 的 `client` 数组：
@@ -107,25 +120,32 @@ jar 内 `aiscaffold.mixins.json` 的 `client` 数组：
  "ConfirmExperimentalFeaturesScreenMixin","AccessibilityOnboardingScreenMixin"]
 ```
 
-说明：本地遵守「单测只上 CI」的规矩，构建加了 `-x test`；完整 `./gradlew build` 由
-MO2 的 GitHub Actions `build` job 执行并作为最终判据。
+### MO2 PR 云检查：**PASS**
 
-### MO2 PR 云检查：**未跑（等 PR 推送后）**
+```text
+gh pr checks 12 --watch --interval 20
+run 47782041716
+build             pass 56s
+windows-selftest  pass 1m35s
+```
 
-将执行：`gh pr checks <PR>`。期望 `build`、`windows-selftest` 全绿。当前尚无 PR。
+### MO3 无头单测：**PASS（CI）**
 
-### MO3 无头单测：**已写，未在本地跑；等 CI**
+- 首轮 run `47781573884`：59 条完成、1 条失败，失败用例
+  `MouseFocusRulesTest.handlesNonFiniteAndZeroSizedWindow`，断言错误为
+  `array contents differ at index [1], expected: <0.0> but was: <240.0>`。
+  这是测试期望写错：窗口宽为 0 时 x 归零，但高度仍有效，y 应保留 240；
+  产品逻辑无需改。修复提交 `f6fe92d 修正零尺寸断言`。
+- 第二轮 run `47782041716`：CI 日志里 `> .* PASSED` 共 **59** 条，全部通过；
+  其中 `MouseFocusRulesTest` 15 条全过。
 
-测试文件：`src/test/java/com/yumo233/aiscaffold/client/MouseFocusRulesTest.java`，
-当前 `grep -c '@Test'` = **15**。覆盖：
+测试覆盖：
 
 - `shouldCutHumanMouse` 的 ai/injecting 四种组合；
-- `shouldSyncLogicalCursor` 与 `syncedPosition` 的覆盖、回退、越界、NaN/Infinity、零尺寸窗口；
+- `shouldSyncLogicalCursor` 与 `syncedPosition` 的覆盖、回退、越界、NaN/Infinity、单边/双边零尺寸窗口；
 - `shouldBlockSystemCursorMove` 的 AI/HUMAN 两态；
 - `nativeToGui`、`takeoverHitTest`、按钮矩形与 `TakeoverOverlay` 常量一致性；
 - 整数 `clampToWindow`。
-
-CI job `Unit tests` 跑 `./gradlew test --no-build-cache`，结果以 MO2 的 checks 为准。
 
 ### MO4 真机人类断流：**未跑（等槽）**
 
