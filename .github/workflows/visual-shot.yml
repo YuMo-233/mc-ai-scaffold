@@ -1,0 +1,268 @@
+name: visual-shot
+
+# 可复用工作流（reusable workflow）：在无显卡的 ubuntu-latest 上用 Xvfb + Mesa llvmpipe
+# 起一个开发态 MC 客户端，通过 mc-ai-scaffold 的 HTTP 接口摆场景、拍 PNG、出统计数字，
+# 产物统一归档到 ci-visual-out/<scene>/。
+#
+# 调用方（被验仓库）只需要两样东西：
+#   1. 一个薄壳 workflow：uses: YuMo-233/mc-ai-scaffold/.github/workflows/visual-shot.yml@visual-v1
+#   2. 自己的场景脚本（固定种子/机位/指令序列），路径由 scenario 输入传入
+#
+# 约定：
+#   - 工具层只从这里（ci-visual/）引用，**不许把脚本拷进调用方仓库**（拷进去就会三份漂移）。
+#   - 输出目录由本 workflow 固定为 ci-visual-out/<scene>/，调用方只给 scene 名。
+#   - 两次 checkout 分开：调用方在 $GITHUB_WORKSPACE（跑它的 gradlew），脚手架在 ci-visual（工具）。
+
+on:
+  workflow_call:
+    inputs:
+      scene:
+        description: '场景名，也是产物目录名，如 worldbox/g168'
+        required: true
+        type: string
+      scenario:
+        description: '场景脚本（调用方仓库内相对路径），负责摆场景与拍照'
+        required: true
+        type: string
+      prep_script:
+        description: '可选：调用方仓库内的准备脚本（发布本地 Maven 工件、抄 options.txt 等）'
+        required: false
+        type: string
+        default: ''
+      gate_script:
+        description: '可选：调用方仓库内的判据脚本；非 0 退出即判本次失败'
+        required: false
+        type: string
+        default: ''
+      scenario_args:
+        description: '可选：传给场景脚本的额外参数'
+        required: false
+        type: string
+        default: ''
+      seed:
+        description: '世界种子，透传为 VB_WORLD_SEED'
+        required: false
+        type: string
+        default: ''
+      java_version:
+        description: 'JDK 大版本（MC 1.21 用 21；换 MC 版本时由调用方指定）'
+        required: false
+        type: string
+        default: '21'
+      mc_major:
+        description: 'MC 大版本，决定装哪套系统包（1.21 / 1.22 …）'
+        required: false
+        type: string
+        default: '1.21'
+      build_task:
+        description: '构建调用方项目的 gradle 任务'
+        required: false
+        type: string
+        default: 'build'
+      run_client_task:
+        description: '起客户端的 gradle 任务'
+        required: false
+        type: string
+        default: 'runClient'
+      client_args:
+        description: '客户端额外程序参数（默认空；MDG run 任务吃不起 --args，别传窗口尺寸）'
+        required: false
+        type: string
+        default: ''
+      cold:
+        description: '冷启动：跳过 Gradle 缓存恢复'
+        required: false
+        type: boolean
+        default: false
+      artifact_name:
+        description: '产物名，默认 visual-<仓库名>-<run_number>'
+        required: false
+        type: string
+        default: ''
+      timeout_minutes:
+        required: false
+        type: number
+        default: 45
+      scaffold_ref:
+        description: '工具层版本（与 tag 对齐；开发期可指分支）'
+        required: false
+        type: string
+        default: 'visual-v1'
+
+env:
+  VB_PORT: '25599'
+  VB_SCENE: ${{ inputs.scene }}
+  VB_OUT_DIR: ${{ github.workspace }}/ci-visual-out/${{ inputs.scene }}
+  VB_SHOT_DIR: ${{ github.workspace }}/ci-visual-out/${{ inputs.scene }}/shots
+  VB_RUN_DIR: ${{ github.workspace }}/run
+  VB_LIB_DIR: ${{ github.workspace }}/ci-visual/.github/visual
+  VB_TIMING_FILE: ${{ github.workspace }}/ci-visual-out/${{ inputs.scene }}/timing.tsv
+  VB_GRADLE_TASK: ${{ inputs.run_client_task }}
+  VB_CLIENT_ARGS: ${{ inputs.client_args }}
+  VB_MC_MAJOR: ${{ inputs.mc_major }}
+  VB_WORLD_SEED: ${{ inputs.seed }}
+  VB_RUN_LOG: ${{ github.workspace }}/ci-visual-out/${{ inputs.scene }}/client.log
+  # 缓存 key 必须含「调用方仓库 + 场景名」，否则 worldbox 与 yumoai 会互相污染，
+  # 跑出「本地明明过了」的假红。GRADLE_USER_HOME 落在工作区里，由 actions/cache 按这个 key 存。
+  GRADLE_USER_HOME: ${{ github.workspace }}/.gradle-ci
+  # 云端没有 mcgate（本机窗口槽是单机概念），aiscaffold 的 GateGuard 会因为没有
+  # owner.txt 在 FMLClientSetupEvent 里直接让 mod 加载失败，之后连锁报
+  # 「Mod with id c2me_client_uncapvd not found in ModList」。云端统一关掉它；
+  # 本机调试不走这条 workflow，不受影响。
+  JAVA_TOOL_OPTIONS: -Daiscaffold.gateGuard=off
+
+jobs:
+  visual:
+    name: visual-shot
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - name: 检出调用方仓库（被验代码）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: 计时起点
+        run: |
+          set -euo pipefail
+          mkdir -p "$VB_OUT_DIR" "$VB_SHOT_DIR" "$VB_RUN_DIR/mods"
+          printf 't0\t%s\n' "$(date +%s%3N)" >>"$VB_TIMING_FILE"
+
+      - name: 检出工具层（mc-ai-scaffold）
+        uses: actions/checkout@v4
+        with:
+          repository: YuMo-233/mc-ai-scaffold
+          ref: ${{ inputs.scaffold_ref }}
+          path: ci-visual
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ inputs.java_version }}
+          distribution: 'temurin'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Gradle 缓存（key 含调用方仓库 + 场景）
+        if: inputs.cold != true
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.GRADLE_USER_HOME }}
+          key: gradle-${{ runner.os }}-${{ github.repository }}-${{ inputs.scene }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-${{ github.repository }}-${{ inputs.scene }}-
+
+      - name: 修复 gradlew 并去掉本机专用 java.home（两个仓库都要）
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
+          chmod +x ci-visual/gradlew
+          sed -i '/^org\.gradle\.java\.home=/d' ci-visual/gradle.properties
+
+      - name: 准备软件渲染环境（Xvfb + llvmpipe）
+        run: bash "$VB_LIB_DIR/headless.sh"
+
+      - name: 计时：环境准备结束 / 构建开始
+        run: |
+          set -euo pipefail
+          . "$VB_LIB_DIR/lib.sh"
+          vb_mark env_end
+          vb_mark build_start
+
+      - name: 构建工具层（aiscaffold jar）
+        run: |
+          set -euo pipefail
+          (cd ci-visual && ./gradlew jar --console=plain)
+          JAR=$(ls ci-visual/build/libs/*.jar | grep -v -e sources -e javadoc | head -1)
+          echo "aiscaffold jar: $JAR ($(stat -c%s "$JAR") B)"
+          cp "$JAR" "$VB_RUN_DIR/mods/"
+
+      - name: 准备脚本（调用方）
+        if: inputs.prep_script != ''
+        run: bash "${{ inputs.prep_script }}"
+
+      - name: 构建调用方项目
+        run: ./gradlew ${{ inputs.build_task }} --console=plain
+
+      - name: 计时：构建结束 / 客户端启动开始
+        run: |
+          set -euo pipefail
+          . "$VB_LIB_DIR/lib.sh"
+          vb_mark build_end
+          vb_mark client_start
+
+      - name: 起客户端并等接口就绪
+        run: bash "$VB_LIB_DIR/client.sh" start
+
+      - name: 计时：客户端就绪
+        run: |
+          set -euo pipefail
+          . "$VB_LIB_DIR/lib.sh"
+          vb_mark client_ready
+
+      - name: 跑场景（调用方脚本）
+        run: bash "${{ inputs.scenario }}" ${{ inputs.scenario_args }}
+
+      - name: 计时：拍图结束
+        if: always()
+        run: |
+          set -euo pipefail
+          . "$VB_LIB_DIR/lib.sh"
+          vb_mark shoot_end
+
+      - name: 收尾：停客户端
+        if: always()
+        run: |
+          set -uo pipefail
+          . "$VB_LIB_DIR/lib.sh"
+          bash "$VB_LIB_DIR/client.sh" stop || true
+          vb_mark teardown_end
+
+      - name: 画面统计（每个 PNG 一行）
+        if: always()
+        run: |
+          set -uo pipefail
+          . "$VB_LIB_DIR/lib.sh"
+          OUT="${VB_OUT_DIR}/png-stats.txt"
+          : >"$OUT"
+          shopt -s nullglob
+          for png in "$VB_SHOT_DIR"/*.png; do
+            {
+              echo "== $(basename "$png")"
+              python3 ci-visual/.github/visual/png_stats.py "$png" || echo "【统计失败】$png"
+            } >>"$OUT"
+          done
+          cat "$OUT"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            { echo '### 画面统计'; echo '```'; cat "$OUT"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 判据脚本（调用方）
+        if: always() && inputs.gate_script != ''
+        run: bash "${{ inputs.gate_script }}"
+
+      - name: 分段耗时汇总
+        if: always()
+        run: |
+          set -uo pipefail
+          . "$VB_LIB_DIR/lib.sh"
+          vb_timing_summary || true
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name != '' && inputs.artifact_name || format('visual-{0}-{1}', github.event.repository.name, github.run_number) }}
+          path: ci-visual-out/
+          if-no-files-found: warn
+
+      - name: 失败时日志尾部
+        if: failure()
+        run: |
+          echo '=== 客户端日志尾部 ==='
+          tail -n 200 "$VB_RUN_LOG" 2>/dev/null || echo '(没有客户端日志)'
