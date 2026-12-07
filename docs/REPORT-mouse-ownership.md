@@ -168,24 +168,31 @@ restored   cursor=900,250 yaw=0.0 pitch=0.0 grabbed=false mouse=296.0,6.5
 
 ```text
 ./gradlew build -x test --console=plain
--> BUILD SUCCESSFUL in 1s（配置缓存复用，5 actionable tasks）
-本地 jar: build/libs/aiscaffold-1.0.0.jar = 239573 bytes
+-> BUILD SUCCESSFUL in 6s（c9165bd 修正 AI 光标模式后）
+本地 jar: build/libs/aiscaffold-1.0.0.jar = 239727 bytes
 
 unzip -l build/libs/aiscaffold-1.0.0.jar \
-  | grep -E 'MouseHandlerMixin|InputConstantsMixin|aiscaffold.mixins.json'
--> com/yumo233/aiscaffold/mixin/InputConstantsMixin.class   1453 bytes
--> com/yumo233/aiscaffold/mixin/MouseHandlerMixin.class     3739 bytes
--> aiscaffold.mixins.json                                    464 bytes
+  | grep -E 'MouseHandlerMixin|InputConstantsMixin|MouseFocusRules|aiscaffold.mixins.json'
+-> com/yumo233/aiscaffold/client/MouseFocusRules.class       2907 bytes
+-> com/yumo233/aiscaffold/mixin/InputConstantsMixin.class    1518 bytes
+-> com/yumo233/aiscaffold/mixin/MouseHandlerMixin.class      3739 bytes
+-> aiscaffold.mixins.json                                     464 bytes
 ```
 
 CI 完整构建（含测试）的实际读数：
 
 ```text
-run 47782041716
+run 47782041716（254c9da 鼠标模型初版）
 Unit tests -> BUILD SUCCESSFUL in 23s
 Datagen    -> BUILD SUCCESSFUL in 11s
 Build jar  -> BUILD SUCCESSFUL in 962ms
 jar_bytes  = 239661
+class_count = 91
+
+run 47826040132（c9165bd 光标模式修复）
+Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
+下载 aiscaffold-jar 产物实测：
+jar_bytes   = 239815
 class_count = 91
 ```
 
@@ -208,6 +215,14 @@ windows-selftest  pass 1m35s
 run 47782957493（报告更新提交 90f3e57 后）
 build             pass 51s
 windows-selftest  pass 1m35s
+
+run 47826040132（c9165bd 光标模式修复后）
+build             pass 59s
+windows-selftest  pass 1m47s
+
+run 47826051468（9dda95f 报告记录后）
+build             pass 51s
+windows-selftest  pass 1m35s
 ```
 
 ### MO3 无头单测：**PASS（CI）**
@@ -219,6 +234,9 @@ windows-selftest  pass 1m35s
   产品逻辑无需改。修复提交 `f6fe92d 修正零尺寸断言`。
 - 第二轮 run `47782041716`：CI 日志里 `> .* PASSED` 共 **59** 条，全部通过；
   其中 `MouseFocusRulesTest` 15 条全过。
+- 光标模式修复 run `47826040132`：`Unit tests` 步骤 `conclusion=success`；新增
+  `MouseFocusRulesTest.aiNeverCapturesSystemCursor` 在该步骤编译并执行，覆盖 AI 的
+  `GLFW_CURSOR_DISABLED`/`GLFW_CURSOR_NORMAL` 请求都压成 NORMAL、HUMAN 原样透传。
 
 测试覆盖：
 
