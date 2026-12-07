@@ -42,13 +42,98 @@
 )
 $ErrorActionPreference = "Stop"
 
-# ---- 默认参数配置文件 bin/mcgate.conf（Item 116，2026-12-07）--------------------
+# ---- 默认参数配置文件 mcgate.conf（Item 116，2026-12-07）-------------------------
 # 背景：主人不想为了改个超时去动 PowerShell 脚本，而脚本一 ff 就会被上游覆盖。
-# 所以所有能调的默认值都落到与脚本同目录的 mcgate.conf：纯 KEY = value，整行 # 是中文注释。
-# 优先级：命令行参数 > mcgate.conf > 脚本内置默认值。
-# 文件缺失 / 某行写错 / 键名不认识 / 值不合法 —— 一律只打一条 WARN，然后继续用内置默认值。
-# 门在「配置文件坏掉」这件事上绝不罢工：mcgate.conf 只是默认值，不是启动前提。
-$script:GateConfPath = if ($PSScriptRoot) { Join-Path $PSScriptRoot "mcgate.conf" } else { "" }
+# 所以所有能调的默认值都落到一份 conf 里：纯 KEY = value，整行 # 是中文注释。
+# 这台机器上有几十个 worktree、每个都有自己的 bin\mcgate.ps1；conf 要是跟着脚本走就会散成几十份，
+# 所以真正的 conf 只有一份、放全机：
+#   %LOCALAPPDATA%\mc-dev-gate\mcgate.conf —— 第一次跑自动生成（UTF-8 带 BOM、每个键上面一行中文注释）。
+# 想让单个仓库单独配：在 mcgate.ps1 同目录放一份 mcgate.conf，它优先于全机那份；这个文件不会被自动创建，
+# 没有就静默跳过（不许为它打 WARN，否则每个 worktree 都会挂一条）。
+# 想临时换一份：设环境变量 MCGATE_CONF=<路径>，它最优先（自检和门禁都靠它指到临时目录，不碰真机配置）。
+# 优先级：命令行参数 > MCGATE_CONF > 同目录 conf > 全机 conf > 脚本内置默认值。
+# 只有「文件存在但某行写错」才 WARN；文件不存在会自动生成，生成成功只打一行 NOTE，不算错。
+# 门在「配置文件坏掉」这件事上绝不罢工：conf 只是默认值，不是启动前提。
+
+# 自动生成用的模板。每个键上面一行中文注释，话跟上面 param 块里的注释是同一套。
+# gate-root 默认是「不写这一项」（= %LOCALAPPDATA%\mc-dev-gate），所以模板里把它注释成例子：
+# 写成空值的 gate-root 会被当成坏值报警，那样每次读 conf 都挂一条 WARN，等于白生成。
+$script:GateConfTemplate = @'
+# mcgate 默认参数（全机一份；改完存盘即生效：下一条 mcgate 命令就读到新值，没有进程要重启）
+#
+# 只有两种行算数：整行以 # 开头的注释，和 KEY = value。
+# 优先级：命令行参数 > 本文件 > 脚本内置默认值。整数项不许写负数或小数；hold 与 timeout 最小 1。
+# 本文件由 mcgate 第一次运行时自动生成；删掉它也不会坏，下次运行会再生成一份。
+#
+# 想让单个仓库单独配：在 mcgate.ps1 同目录放一份 mcgate.conf（那份优先于本文件）。
+# 想临时换一份（自检 / 门禁用）：设环境变量 MCGATE_CONF=<路径>，它最优先。
+
+#槽数（visual）：同时允许几个开窗口的真机客户端；默认 1，改大就能同时开多个窗口（每个窗口占一个坑），改小多开的会被回收
+visual-slots = 1
+
+#无头槽数（headless）：同时允许几个无窗口的 runData / GameTest 服务端；默认 2，改大能并行多跑几份服务端，改小同时跑的会被拦
+headless-slots = 2
+
+#占坑时长（分钟）：acquire 不写 --hold 时，槽多久自动到期回收；默认 30，调大活儿能干更久，调小到期回收得更早
+hold = 30
+
+#空闲回收（分钟）：客户端多久没提请就自动退位放槽；默认 3，设 0 = 关掉（只认占坑到期），调大容忍更久、更容易留下没人管的槽
+idle-min = 3
+
+#开机宽限（分钟）：客户端还没写过活动戳时至少替它保住槽多久，免得刚启动就被判空闲回收；默认 10，调小刚开机容易被误回收
+boot-grace-min = 10
+
+#等坑超时（秒）：槽被占时 acquire 最多等多少秒，等不到就退出码 2；默认 1800（30 分钟），调小客户端更快失败退出，调大占着终端等更久
+timeout = 1800
+
+#门根目录：槽记录（owner.txt / 活动戳）放在哪；不写这一项 = 用 %LOCALAPPDATA%\mc-dev-gate。
+#想换地方就把下面这行前面的 # 去掉再填路径（目录不存在会自动建）；环境变量 MCGATE_ROOT 优先于这一项。
+#gate-root = D:\mc-dev-gate
+'@
+
+# 三个候选路径：环境变量指定的、脚本同目录的、全机的那份。
+$script:GateConfRepoPath = if ($PSScriptRoot) { Join-Path $PSScriptRoot "mcgate.conf" } else { "" }
+$script:GateConfMachinePath = ""
+try {
+  $lad = [Environment]::GetFolderPath("LocalApplicationData")
+  if ($lad) { $script:GateConfMachinePath = Join-Path (Join-Path $lad "mc-dev-gate") "mcgate.conf" }
+} catch { $script:GateConfMachinePath = "" }
+
+# 按模板写一份 conf：UTF-8 带 BOM（PowerShell 5.1 读不带 BOM 的中文会按 GBK 解，注释变乱码）。
+# 目录不存在就先建目录。写不出来返回 $false，调用方退回内置默认值。
+function New-GateConfFile([string]$p) {
+  try {
+    $dir = Split-Path -Parent $p
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null }
+    $enc = New-Object System.Text.UTF8Encoding($true)
+    # 统一成 CRLF，并且保证文件以换行结尾：主人在文件末尾手写一行时不会被粘到最后一行注释上去。
+    $body = ($script:GateConfTemplate -replace "`r?`n", "`r`n")
+    if (-not $body.EndsWith("`r`n")) { $body += "`r`n" }
+    [IO.File]::WriteAllText($p, $body, $enc)
+    return $true
+  } catch { return $false }
+}
+
+# 挑这次命令用哪个 conf。前两档只在文件存在时才算数；全机那份不存在就自动生成（只生成一次）。
+# 同目录那份永远不自动创建：没有就静默跳过，一个 WARN 都不打。
+$script:GateConfPath = ""
+$script:GateConfSource = "built-in"
+$script:GateConfCreated = ""
+$script:GateConfSetupWarns = @()
+if ($env:MCGATE_CONF) {
+  $script:GateConfPath = $env:MCGATE_CONF
+  $script:GateConfSource = "env"
+} elseif ($script:GateConfRepoPath -and (Test-Path -LiteralPath $script:GateConfRepoPath)) {
+  $script:GateConfPath = $script:GateConfRepoPath
+  $script:GateConfSource = "repo"
+} elseif ($script:GateConfMachinePath) {
+  $script:GateConfPath = $script:GateConfMachinePath
+  $script:GateConfSource = "machine"
+}
+if ($script:GateConfPath -and -not (Test-Path -LiteralPath $script:GateConfPath)) {
+  if (New-GateConfFile $script:GateConfPath) { $script:GateConfCreated = $script:GateConfPath }
+  else { $script:GateConfSetupWarns += ("cannot create " + $script:GateConfPath + " -- using the built-in defaults") }
+}
 # 内置默认值。conf 没写、写错、键不认识的键都用它；和上面 param 的默认值逐一对齐。
 $script:GateDefaults = [ordered]@{
   'visual-slots'   = 1
@@ -89,13 +174,14 @@ function Test-GateRootDir([string]$p) {
   } catch { return $false }
 }
 
-# 读 bin/mcgate.conf。任何失败都只进 Warns，绝不抛异常。
+# 读这份 conf。任何失败都只进 Warns，绝不抛异常。
 function Read-GateConf {
   $vals = @{}
-  $warns = @()
+  $warns = @($script:GateConfSetupWarns)
   $path = $script:GateConfPath
   if (-not $path -or -not (Test-Path -LiteralPath $path)) {
-    if ($path) { $warns += ("not found: " + $path + " -- using the built-in defaults") }
+    # 到这里还没文件，只有两种可能：这台机器连全机路径都算不出来，或者刚才自动生成失败了。
+    # 前者不该报错（没配置就是走内置默认），后者已经在 SetupWarns 里报过了，别重复。
     return [pscustomobject]@{ Found = $false; Values = $vals; Warns = $warns; Path = $path }
   }
   $lines = @()
@@ -160,9 +246,12 @@ function Read-GateConf {
 }
 
 $script:GateConf = Read-GateConf
-# --json 时不往 stdout 打 WARN（否则 JSON 前面多出几行就没法给脚本解析了）；
-# 那几行改成 JSON 里的 confWarns 字段，机器照样看得见。
-if (-not $Json) { foreach ($w in $script:GateConf.Warns) { Write-Host ("WARN   conf " + $w) } }
+# --json 时不往 stdout 打 NOTE / WARN（否则 JSON 前面多出几行就没法给脚本解析了）；
+# 那几行改成 JSON 里的 confCreated / confWarns 字段，机器照样看得见。
+if (-not $Json) {
+  if ($script:GateConfCreated) { Write-Host ("NOTE   conf created: " + $script:GateConfCreated + " (编辑它就能改默认值，存盘即生效)") }
+  foreach ($w in $script:GateConf.Warns) { Write-Host ("WARN   conf " + $w) }
+}
 # 命令行优先：param 里写死的默认值就是内置默认，主人没在命令行给的键才轮到 conf。
 foreach ($k in @($script:GateConf.Values.Keys)) {
   $p = $script:GateConfParam[$k]
@@ -559,10 +648,12 @@ function Get-McProcessCounts {
 }
 
 function Show-Status([string[]]$slots, [string]$k) {
-  # conf 从哪来：找到文件就报路径，没找到就报 missing，方便一眼排查「改了没生效」。
-  $confSrc = "built-in defaults (no mcgate.conf next to mcgate.ps1)"
-  if ($script:GateConfPath) {
-    if ($script:GateConf.Found) { $confSrc = $script:GateConf.Path } else { $confSrc = ("missing: " + $script:GateConfPath) }
+  # conf 从哪来：报实际生效的那份路径（MCGATE_CONF / 同目录 / 全机），没文件就报内置默认值，
+  # 方便一眼排查「改了没生效」——改错文件是这类问题最常见的原因。
+  $confSrc = "built-in defaults (no conf file)"
+  if ($script:GateConf.Path) {
+    $confSrc = $script:GateConf.Path
+    if (-not $script:GateConf.Found) { $confSrc = "missing: " + $script:GateConf.Path + " (built-in defaults)" }
   }
   if ($Json) {
     $items = @()
@@ -597,6 +688,7 @@ function Show-Status([string[]]$slots, [string]$k) {
       root = $root
       kind = $k
       conf = $confSrc
+      confCreated = $script:GateConfCreated
       confWarns = @($script:GateConf.Warns)
       defaults = [ordered]@{
         idleMin = $IdleMin
@@ -615,7 +707,7 @@ function Show-Status([string[]]$slots, [string]$k) {
   }
   Write-Output ("gate root : " + $root)
   Write-Output ("kind      : " + $k)
-  Write-Output ("config    : " + $confSrc + "  " + $script:GateConfLine)
+  Write-Output ("config    : " + $confSrc + "  " + $script:GateConfLine + "  (keys absent from the conf use the built-in defaults)")
   foreach ($s in $slots) {
     $dir = Join-Path $root $s
     if (Test-Path $dir) {
@@ -871,16 +963,19 @@ switch ($Action.ToLower()) {
     Write-Output "  mcgate renew   --holder <name> [--hold <minutes>]"
     Write-Output "  mcgate release --holder <name> [--kind ...] [--force]"
     Write-Output ""
-    Write-Output "  gate root : %MCGATE_ROOT% if set; else gate-root from bin\mcgate.conf; else %LOCALAPPDATA%\mc-dev-gate"
+    Write-Output "  gate root : %MCGATE_ROOT% if set; else gate-root from mcgate.conf; else %LOCALAPPDATA%\mc-dev-gate"
     Write-Output "              (on a machine that already has <user home>\.mc-dev-gate, that old root is kept"
     Write-Output "               so slots acquired before this change are not lost). All slots live under the root."
     Write-Output ""
-    Write-Output "  bin\mcgate.conf : optional 'KEY = value' file sitting next to mcgate.ps1 (git-ignored, per machine)."
-    Write-Output "              It supplies the defaults for every knob below; the command line still wins over it."
+    Write-Output "  mcgate.conf : 'KEY = value' defaults, ONE file for the whole machine:"
+    Write-Output "              %LOCALAPPDATA%\mc-dev-gate\mcgate.conf  -- auto-created on first run (UTF-8 with BOM,"
+    Write-Output "              every key commented in Chinese). Edit + save is enough: the next mcgate command reads"
+    Write-Output "              it, nothing to restart. A malformed line only WARNs and keeps that key's built-in"
+    Write-Output "              default -- a broken conf never stops the gate. Keys absent from the file keep the"
+    Write-Output "              built-in defaults (mcgate status prints the effective file + values on its config line)."
     Write-Output "              Keys: visual-slots, headless-slots, hold, idle-min, boot-grace-min, timeout, gate-root."
-    Write-Output "              A missing / unreadable / malformed conf only prints a WARN and keeps the built-in"
-    Write-Output "              defaults -- a broken conf never stops the gate. Edit + save is enough: the next"
-    Write-Output "              mcgate command reads it, nothing to restart."
+    Write-Output "              Want one repo configured differently? Put a mcgate.conf next to mcgate.ps1 -- it wins"
+    Write-Output "              over the machine file (but is never auto-created). %MCGATE_CONF%=<path> wins over both."
     Write-Output ""
     Write-Output "  visual   = 1 slot (--visual-slots N)  : ./gradlew runClient (opens a window, ~2.5GB; 同时只允许一个客户端，第二个请求自动排队)"
     Write-Output "  headless = 2 slots (--headless-slots N): ./gradlew runData | runGameTestServer (no window, ~1.5GB)"
@@ -888,7 +983,7 @@ switch ($Action.ToLower()) {
     Write-Output "  --visual-slots N   : number of visual slots (default 1). Each slot is one window."
     Write-Output "  --headless-slots N : number of headless slots (default 2)."
     Write-Output "  --idle-min N : reclaim a slot whose client has made no aiscaffold request for N minutes"
-    Write-Output "                 (default 3, 0 = off; overridable in bin\mcgate.conf as idle-min). Needs --run-dir so the stamp file can be found."
+    Write-Output "                 (default 3, 0 = off; overridable in mcgate.conf as idle-min). Needs --run-dir so the stamp file can be found."
     Write-Output "  --boot-grace-min N : a slot whose client has never written a stamp keeps the slot for N"
     Write-Output "                 minutes before --idle-min applies (default 10; covers a cold build + boot)."
     Write-Output "  --run-dir D  : the client run dir holding aiscaffold-activity.txt (usually <worktree>\run)"

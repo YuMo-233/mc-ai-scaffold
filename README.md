@@ -101,9 +101,50 @@ bin\mcgate.cmd renew --holder my-test --hold 30
 bin\mcgate.cmd release --holder my-test
 ```
 
-- **状态目录**：优先级是环境变量 `MCGATE_ROOT` → `bin\mcgate.conf` 里的 `gate-root` → 老机器上已存在的 `<用户目录>\.mc-dev-gate`（兼容，不用搬家）→ 默认 `%LOCALAPPDATA%\mc-dev-gate`，换机器自动跟着用户目录走。
-- **槽数可调**：窗口槽默认 1 个（`--visual-slots N`），无头槽默认 2 个（`--headless-slots N`），例如 `bin\mcgate.cmd status --visual-slots 2 --headless-slots 3`；不想每次敲参数就写进 `bin\mcgate.conf`（见下条）。
-- **默认参数文件 `bin\mcgate.conf`**：槽数、占坑时长、空闲回收这些默认值都在脚本同目录的 `bin\mcgate.conf` 里。它是**本机配置，不进仓库**（已在 `.gitignore` 里），改它不用动脚本——脚本一 `git pull`/`ff` 就会被上游覆盖，conf 不会。纯 `KEY = value` 格式，`#` 开头是注释，改完**存盘即可，下一条 `mcgate` 命令就生效**，没有常驻进程要重启。命令行参数仍然优先，conf 只提供默认值。
+- **状态目录**：优先级是环境变量 `MCGATE_ROOT` → `mcgate.conf` 里的 `gate-root` → 老机器上已存在的 `<用户目录>\.mc-dev-gate`（兼容，不用搬家）→ 默认 `%LOCALAPPDATA%\mc-dev-gate`，换机器自动跟着用户目录走。
+- **槽数可调**：窗口槽默认 1 个（`--visual-slots N`），无头槽默认 2 个（`--headless-slots N`），例如 `bin\mcgate.cmd status --visual-slots 2 --headless-slots 3`；不想每次敲参数就写进 `mcgate.conf`（见下条）。
+- **默认参数文件 `%LOCALAPPDATA%\mc-dev-gate\mcgate.conf`（一台机器一份）**：槽数、占坑时长、空闲回收这些默认值全在这一个文件里。**不是每个 worktree 一份**——这台机器上有几十个 worktree、每个都有自己的 `bin\mcgate.ps1`，conf 要是跟着脚本走就会散成几十份，改一次超时得挨个改。
+
+  第一次跑 `mcgate` 的时候由脚本自动生成（UTF-8 带 BOM，每个键上面一行中文注释），生成那一下会打一行 `NOTE   conf created: <路径> (编辑它就能改默认值，存盘即生效)`，再跑就不再吭声了。纯 `KEY = value` 格式，`#` 开头是注释，改完**存盘即可，下一条 `mcgate` 命令就生效**，没有常驻进程要重启。
+
+  优先级从高到低：**命令行参数 > 环境变量 `MCGATE_CONF` 指定的文件 > 脚本同目录的 `bin\mcgate.conf` > 全机那份 > 脚本内置默认值**。想让单个仓库用不同配置就在 `bin\mcgate.conf` 放一份——它优先于全机那份，但**不会**被自动创建，没有就静默跳过（不报 WARN）；自检和门禁则用 `MCGATE_CONF` 指到临时目录，绝不碰真机配置。
+
+  自动生成出来的模板长这样，直接照着改就行：
+
+  ```ini
+  # mcgate 默认参数（全机一份；改完存盘即生效：下一条 mcgate 命令就读到新值，没有进程要重启）
+  #
+  # 只有两种行算数：整行以 # 开头的注释，和 KEY = value。
+  # 优先级：命令行参数 > 本文件 > 脚本内置默认值。整数项不许写负数或小数；hold 与 timeout 最小 1。
+  # 本文件由 mcgate 第一次运行时自动生成；删掉它也不会坏，下次运行会再生成一份。
+  #
+  # 想让单个仓库单独配：在 mcgate.ps1 同目录放一份 mcgate.conf（那份优先于本文件）。
+  # 想临时换一份（自检 / 门禁用）：设环境变量 MCGATE_CONF=<路径>，它最优先。
+
+  #槽数（visual）：同时允许几个开窗口的真机客户端；默认 1，改大就能同时开多个窗口（每个窗口占一个坑），改小多开的会被回收
+  visual-slots = 1
+
+  #无头槽数（headless）：同时允许几个无窗口的 runData / GameTest 服务端；默认 2，改大能并行多跑几份服务端，改小同时跑的会被拦
+  headless-slots = 2
+
+  #占坑时长（分钟）：acquire 不写 --hold 时，槽多久自动到期回收；默认 30，调大活儿能干更久，调小到期回收得更早
+  hold = 30
+
+  #空闲回收（分钟）：客户端多久没提请就自动退位放槽；默认 3，设 0 = 关掉（只认占坑到期），调大容忍更久、更容易留下没人管的槽
+  idle-min = 3
+
+  #开机宽限（分钟）：客户端还没写过活动戳时至少替它保住槽多久，免得刚启动就被判空闲回收；默认 10，调小刚开机容易被误回收
+  boot-grace-min = 10
+
+  #等坑超时（秒）：槽被占时 acquire 最多等多少秒，等不到就退出码 2；默认 1800（30 分钟），调小客户端更快失败退出，调大占着终端等更久
+  timeout = 1800
+
+  #门根目录：槽记录（owner.txt / 活动戳）放在哪；不写这一项 = 用 %LOCALAPPDATA%\mc-dev-gate。
+  #想换地方就把下面这行前面的 # 去掉再填路径（目录不存在会自动建）；环境变量 MCGATE_ROOT 优先于这一项。
+  #gate-root = D:\mc-dev-gate
+  ```
+
+  对应的键和管什么：
 
   | 键 | 内置默认 | 管什么 |
   |---|---|---|
@@ -113,11 +154,12 @@ bin\mcgate.cmd release --holder my-test
   | `idle-min` | 3 | 客户端多少分钟没有 `aiscaffold` 请求就自动退位（`0` = 关掉空闲回收，只认 deadline） |
   | `boot-grace-min` | 10 | 还没写过活动戳的客户端至少保住槽多少分钟（盖住冷编译 + 启动，免得刚开机就被判空闲） |
   | `timeout` | 1800 | 槽被占时 `acquire` 最多等多少秒，等不到就退出码 `2` |
-  | `gate-root` | 空（用 `%LOCALAPPDATA%\mc-dev-gate`） | 槽记录放哪个目录；环境变量 `MCGATE_ROOT` 优先于它 |
+  | `gate-root` | 不写（用 `%LOCALAPPDATA%\mc-dev-gate`） | 槽记录放哪个目录；环境变量 `MCGATE_ROOT` 优先于它。模板里这行是注释掉的例子，要用就把 `#` 去掉 |
 
-  文件缺失、某行少个等号、键名打错、数字写成字——都只打一条 `WARN   conf ...` 然后那一项退回内置默认值，**门照常开工**，不会因为 conf 坏了就不发槽。`bin\mcgate.cmd status` 输出里的 `config :` 那一行会打印当前读的是哪个 conf、以及此刻真正生效的值（`idle-min=3 (reclaim at 180s)  boot-grace-min=10  hold=30  timeout=1800 ...`），改了没生效就先看这一行。
+  某行少个等号、键名打错、数字写成字——都只打一条 `WARN   conf ...` 然后那一项退回内置默认值，**门照常开工**，不会因为 conf 坏了就不发槽。`bin\mcgate.cmd status` 输出里的 `config :` 那一行会打印**实际生效的那份 conf 路径**、此刻真正生效的值（`idle-min=3 (reclaim at 180s)  boot-grace-min=10  hold=30  timeout=1800 ...`），以及一句「conf 里没写的键用内置默认值」——改了没生效就先看这一行。
+
 - **和 `mcadb` 的配合**：`bin\mcadb.cmd launch` 会优先找**同目录**的 `mcgate.cmd`，所以只要用仓库里的 `mcadb`，坑位自动生效，不用配 `--gate` 或 `MCGATE_CMD`。查找优先级：同目录 → `--gate` → `MCGATE_CMD` → `%APPDATA%\aiscaffold\mcadb.json` 的 `gate` → `PATH`。
-- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑二十八个测试组、一百六十五条断言（acquire/status/renew/release/空闲回收/坏 rundir，加「一次只留一个客户端」那组的 N1~N9，加「槽记录加固」那组的 N10~N17，加「`mcgate.conf`」那组的 C1~C5），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑。
+- **自检**：`powershell -NoProfile -ExecutionPolicy Bypass -File bin\mcgate-selftest.ps1`，用临时假根目录跑三十个测试组、一百八十一条断言（acquire/status/renew/release/空闲回收/坏 rundir，加「一次只留一个客户端」那组的 N1~N9，加「槽记录加固」那组的 N10~N17，加「`mcgate.conf`」那组的 C1~C7），退出码 `0` = 全过，`1` = 有失败。CI 的 `windows-latest` job 每次 push 都会跑；自检全程用 `MCGATE_CONF` 和 `MCGATE_ROOT` 指到临时目录，不碰本机的真 conf 和真根。
 
 ## 一次只能有一个客户端
 

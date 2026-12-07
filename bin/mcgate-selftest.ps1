@@ -166,6 +166,11 @@ if (-not (Test-Path -LiteralPath $script:Gate)) { Write-Host "  FAIL mcgate.cmd 
 New-Item -ItemType Directory -Path $script:Base -Force | Out-Null
 $origRoot = $env:MCGATE_ROOT
 $env:MCGATE_ROOT = Join-Path $script:Base "preflight"
+# 自检全程钉一份空的临时 conf：既保证全机那份（%LOCALAPPDATA%\mc-dev-gate\mcgate.conf）不会被任何
+# 一条用例创建或改写，也保证每步都走内置默认值（空 conf = 一个键都没写，等于什么都没配）。
+$origConf = $env:MCGATE_CONF
+$env:MCGATE_CONF = Join-Path $script:Base "hermetic.conf"
+[IO.File]::WriteAllText($env:MCGATE_CONF, "# selftest: no keys, everything falls back to the built-in defaults`r`n", (New-Object System.Text.UTF8Encoding($true)))
 try {
 
 # ---- T1: acquire + status + the slot-count knobs --------------------------
@@ -628,12 +633,30 @@ Check "release --force ok" ($rel.Code -eq 0) "exit 0" $rel
 End-Test
 
 # ============================================================================
-# ---- C 组：bin/mcgate.conf 默认参数文件（Item 116）------------------------
+# ---- C 组：mcgate.conf 默认参数文件（Item 116）------------------------------
 # 这几组都不跑仓库里的 bin：把 mcgate.ps1 / mcgate.cmd 复制一份到临时目录，旁边再放 conf。
-# 这样「conf 生效 / conf 写坏」永远改不到主人本机的 bin/mcgate.conf，也不会碰真正的
-# %USERPROFILE%\.mc-dev-gate（真根里可能有别人的活槽，一旦被门清掉就把人踢下线了）。
+# 这样「conf 生效 / conf 写坏」改的都是临时副本，不会动仓库的 bin\mcgate.conf。
+# 走「同目录 conf」的用例一律先 Set-ConfEnv ""；走自动生成 / MCGATE_CONF 的用例指向 $script:Base
+# 下面的临时路径。任何一条都不许创建或改写全机那份 %LOCALAPPDATA%\mc-dev-gate\mcgate.conf
+# （外面还有一份空的 hermetic.conf 兜底），也不会碰真正的 %USERPROFILE%\.mc-dev-gate
+# （真根里可能有别人的活槽，一旦被门清掉就把人踢下线了）。
 # 根目录一律用 MCGATE_ROOT 钉死在 $script:Base 下面。
 # ============================================================================
+# 切这次用例用哪份 conf：给路径 = 设 MCGATE_CONF（最优先）；给空 = 不设，
+# 走正常优先级（脚本同目录 conf 优先于全机 conf）。
+function Set-ConfEnv([string]$Path) {
+  if ($Path) { $env:MCGATE_CONF = $Path } else { $env:MCGATE_CONF = "" }
+}
+
+# 文件头三字节（小写 hex）：用来验自动生成的 conf 带 UTF-8 BOM。
+function Get-FileHead([string]$Path) {
+  try {
+    $b = [IO.File]::ReadAllBytes($Path)
+    if ($b.Length -lt 3) { return "" }
+    return (($b[0..2] | ForEach-Object { $_.ToString("x2") }) -join "")
+  } catch { return "" }
+}
+
 function New-ConfDeploy([string]$Name, $ConfText) {
   $dir = Join-Path $script:Base ("conf-" + $Name)
   if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
@@ -653,8 +676,9 @@ function Set-ActivityStampAgo([string]$RunDir, [int]$Seconds) {
   [IO.File]::WriteAllText((Join-Path $RunDir "aiscaffold-activity.txt"), [string]$ms, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-Begin-Test "C1" "bin/mcgate.conf supplies the defaults when the command line says nothing"
+Begin-Test "C1" "mcgate.conf next to the script supplies the defaults when the command line says nothing"
 $root = New-TestRoot "conf-apply"
+Set-ConfEnv ""
 $gate = New-ConfDeploy "apply" @(
   "# 临时用的 conf：证明槽数 / 占坑时长 / 空闲回收 / 宽限 / 超时都从这里来",
   "visual-slots = 2",
@@ -693,8 +717,9 @@ Check "conf timeout=1 makes a full-gate acquire exit 2" ($to.Code -eq 2) ("exit 
 Check "that wait really used the conf timeout, not 1800s" ($waitedSecs -lt 40) "waited " + [int]$waitedSecs + "s, expected ~10s" $to
 End-Test
 
-Begin-Test "C2" "the command line still wins over bin/mcgate.conf"
+Begin-Test "C2" "the command line still wins over mcgate.conf"
 $root = New-TestRoot "conf-override"
+Set-ConfEnv ""
 $gate = New-ConfDeploy "override" @(
   "visual-slots = 2",
   "headless-slots = 1",
@@ -714,20 +739,28 @@ $acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c2a", "--run-d
 Check "acquire --hold beats the conf hold" ($acq.Text -match "hold=4min") "ACQUIRED slot=... hold=4min ..." $acq
 End-Test
 
-Begin-Test "C3" "a missing bin/mcgate.conf falls back to the built-in defaults"
+Begin-Test "C3" "no conf anywhere: it is auto-created instead of WARNing, and the built-in defaults apply"
 $root = New-TestRoot "conf-missing"
 $gate = New-ConfDeploy "missing" $null
+# 「什么都没有」= 同目录没有 conf、全机那份也不该被碰：用 MCGATE_CONF 指到一个还不存在的临时路径。
+$c3Dir = Join-Path $script:Base "conf-c3-machine"
+if (Test-Path -LiteralPath $c3Dir) { Remove-Item -LiteralPath $c3Dir -Recurse -Force }
+$c3Conf = Join-Path $c3Dir "mcgate.conf"
+Set-ConfEnv $c3Conf
 Check "no conf copied next to the gate" (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $gate) "mcgate.conf"))) "mcgate.conf absent in the deploy" $null
+Check "the conf does not exist yet" (-not (Test-Path -LiteralPath $c3Conf)) "absent: " + $c3Conf $null
 $st = Invoke-Gate -Cmd $gate -GateArgs @("status")
-Check "status still runs and prints one WARN about the missing conf" (($st.Code -eq 0) -and ($st.Text -match "WARN   conf not found:.*using the built-in defaults")) "exit 0 and WARN   conf not found: ..." $st
+Check "status still runs and creates the conf (exit 0)" (($st.Code -eq 0) -and (Test-Path -LiteralPath $c3Conf)) "exit 0 and the file now exists" $st
+Check "a created conf is a NOTE, not a WARN" (($st.Text -match "NOTE   conf created:") -and ($st.Text -notmatch "WARN")) "NOTE conf created: ... and no WARN" $st
 Check "built-in idle-min=3 is used" ($st.Text -match "idle-min=3 \(reclaim at 180s\)") "config: idle-min=3 (reclaim at 180s)" $st
 Check "built-in hold=30 / timeout=1800 / slot counts are used" (($st.Text -match "hold=30") -and ($st.Text -match "timeout=1800") -and ($st.Text -match "visual-slots=1  headless-slots=2") -and ($st.Text -match "\[visual-1\]") -and ($st.Text -notmatch "\[visual-2\]")) "config: hold=30 timeout=1800 visual-slots=1 headless-slots=2, and only [visual-1] is listed" $st
 $acq = Invoke-Gate -Cmd $gate -GateArgs @("acquire", "--holder", "c3a", "--run-dir", (Join-Path $root "run-c3a"))
 Check "acquire without --hold uses the built-in hold=30" ($acq.Text -match "hold=30min") "ACQUIRED slot=... hold=30min ..." $acq
 End-Test
 
-Begin-Test "C4" "a broken bin/mcgate.conf only WARNs; the good lines still apply"
+Begin-Test "C4" "a broken conf only WARNs; the good lines still apply"
 $root = New-TestRoot "conf-broken"
+Set-ConfEnv ""
 $gate = New-ConfDeploy "broken" @(
   "这一行没有等号，必须被忽略",
   "idle-min = abc",
@@ -753,6 +786,7 @@ Check "acquire still works and uses the built-in hold=30" (($acq.Code -eq 0) -an
 End-Test
 
 Begin-Test "C5" "gate-root from the conf is used when MCGATE_ROOT is not set"
+Set-ConfEnv ""
 $origRoot = $env:MCGATE_ROOT
 $c5Root = Join-Path $script:Base "conf-c5-root"
 $gate = New-ConfDeploy "root" @("gate-root = " + $c5Root)
@@ -781,6 +815,62 @@ Check "a quoted gate-root works" (($st.Code -eq 0) -and (Test-Path -LiteralPath 
 $env:MCGATE_ROOT = $origRoot
 End-Test
 
+Begin-Test "C6" "an empty temp dir gains a documented conf on the first run; the second run is silent"
+$root = New-TestRoot "conf-autocreate"
+$gate = New-ConfDeploy "autocreate" $null
+$c6Dir = Join-Path $script:Base "conf-c6-machine"
+if (Test-Path -LiteralPath $c6Dir) { Remove-Item -LiteralPath $c6Dir -Recurse -Force }
+$c6Conf = Join-Path $c6Dir "mcgate.conf"
+Set-ConfEnv $c6Conf
+Check "neither the conf nor its directory exists yet" ((-not (Test-Path -LiteralPath $c6Dir)) -and (-not (Test-Path -LiteralPath $c6Conf))) "absent: " + $c6Dir $null
+$first = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "first run creates the file and its parent directory" (($first.Code -eq 0) -and (Test-Path -LiteralPath $c6Conf)) "exit 0 and file created" $first
+Check "first run announces it with a NOTE" ($first.Text -match ("NOTE   conf created: " + [regex]::Escape($c6Conf))) "NOTE   conf created: " + $c6Conf $first
+Check "first run prints no WARN" ($first.Text -notmatch "WARN") "no WARN line" $first
+Check "the generated file is UTF-8 with BOM" ((Get-FileHead $c6Conf) -eq "efbbbf") "first 3 bytes = efbbbf" $null
+$c6Bytes = [IO.File]::ReadAllBytes($c6Conf)
+Check "the generated file ends with a newline (so appending a line works)" ((($c6Bytes[$c6Bytes.Length - 1]) -eq 10) -and (($c6Bytes[$c6Bytes.Length - 2]) -eq 13)) "last two bytes = 0d 0a" $null
+$cLines = @(Get-Content -LiteralPath $c6Conf -Encoding UTF8)
+$vals = @{}
+foreach ($l in $cLines) { if ($l -match '^\s*([a-z-]+)\s*=\s*(\S*)\s*$') { $vals[$Matches[1]] = $Matches[2] } }
+Check "the generated keys are exactly the built-in defaults" (($vals['visual-slots'] -eq '1') -and ($vals['headless-slots'] -eq '2') -and ($vals['hold'] -eq '30') -and ($vals['idle-min'] -eq '3') -and ($vals['boot-grace-min'] -eq '10') -and ($vals['timeout'] -eq '1800') -and (-not $vals.ContainsKey('gate-root'))) ("visual-slots=1 headless-slots=2 hold=30 idle-min=3 boot-grace-min=10 timeout=1800, gate-root left commented (got: " + (($vals.Keys | Sort-Object) -join ",") + ")") $null
+# 每个键（含被注释掉的 gate-root 例子）正上方都得有一行中文注释。
+$prev = ""
+$commentsOk = $true
+foreach ($l in $cLines) {
+  if ($l -match '^\s*#?\s*(visual-slots|headless-slots|hold|idle-min|boot-grace-min|timeout|gate-root)\s*=') {
+    if (-not ($prev -match '^\s*#')) { $commentsOk = $false }
+    if ($prev -notmatch '[^\x00-\x7F]') { $commentsOk = $false }
+  }
+  if ($l.Trim()) { $prev = $l }
+}
+Check "every generated key has a Chinese comment line right above it" $commentsOk "7 comment lines (6 live keys + the gate-root example)" $null
+$second = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "second run prints no NOTE and no WARN" (($second.Text -notmatch "NOTE   conf") -and ($second.Text -notmatch "WARN")) "silent second run" $second
+Check "second run still exits 0 with the same effective values" (($second.Code -eq 0) -and ($second.Text -match "idle-min=3 \(reclaim at 180s\)") -and ($second.Text -match "hold=30") -and ($second.Text -match "timeout=1800")) "exit 0 and the same config line" $second
+$lineFirst = @($first.Lines | Where-Object { $_ -match "^config    : " })
+$lineSecond = @($second.Lines | Where-Object { $_ -match "^config    : " })
+Check "both runs report the same config line" (($lineFirst.Count -eq 1) -and ($lineSecond.Count -eq 1) -and ($lineFirst[0] -eq $lineSecond[0])) "identical config lines" $second
+End-Test
+
+Begin-Test "C7" "MCGATE_CONF beats the conf sitting next to the script"
+$root = New-TestRoot "conf-env"
+$gate = New-ConfDeploy "env" @(
+  "idle-min = 5",
+  "hold = 21"
+)
+$c7Dir = Join-Path $script:Base "conf-c7-machine"
+if (Test-Path -LiteralPath $c7Dir) { Remove-Item -LiteralPath $c7Dir -Recurse -Force }
+New-Item -ItemType Directory -Path $c7Dir -Force | Out-Null
+$c7Conf = Join-Path $c7Dir "mcgate.conf"
+[IO.File]::WriteAllText($c7Conf, "idle-min = 8`n", (New-Object System.Text.UTF8Encoding($false)))
+Set-ConfEnv $c7Conf
+$st = Invoke-Gate -Cmd $gate -GateArgs @("status")
+Check "MCGATE_CONF wins over the conf next to the script" (($st.Code -eq 0) -and ($st.Text -match "idle-min=8 \(reclaim at 480s\)") -and ($st.Text -notmatch "idle-min=5")) "config: idle-min=8 (reclaim at 480s), no idle-min=5" $st
+Check "the script-local conf is ignored wholesale (its hold=21 is not used)" (($st.Text -match "hold=30") -and ($st.Text -notmatch "hold=21")) "config: hold=30" $st
+Check "the config line names the MCGATE_CONF file" ($st.Text -match ("config    : " + [regex]::Escape($c7Conf))) ("config    : " + $c7Conf) $st
+End-Test
+
 Write-Host ""
 if ($script:BadChecks -eq 0) {
   Write-Host ("mcgate selftest: OK " + $script:Checks + "/" + $script:Checks + " checks passed (" + $script:Groups + "/" + $script:Groups + " test groups)")
@@ -791,5 +881,6 @@ exit 1
 
 } finally {
   $env:MCGATE_ROOT = $origRoot
+  $env:MCGATE_CONF = $origConf
   Remove-Item -LiteralPath $script:Base -Recurse -Force -ErrorAction SilentlyContinue
 }
