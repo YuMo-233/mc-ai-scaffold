@@ -16,7 +16,28 @@ package com.yumo233.aiscaffold.client;
  */
 public final class MouseFocusRules {
 
+    /**
+     * {@code GLFW_CURSOR_NORMAL}（0x34001）：系统光标自由移动，不捕获、不隐藏。
+     *
+     * <p>这里不 import LWJGL，纯逻辑单测才能在没有 GLFW 的 JVM 里锁住这个值。
+     * {@code GLFW_CURSOR_DISABLED}（0x34003）虽然叫“禁用”，实际会隐藏并捕获
+     * 系统光标，AI 态任何情况下都不能落到那一档。
+     */
+    public static final int GLFW_CURSOR_NORMAL = 0x34001;
+
     private MouseFocusRules() {
+    }
+
+    /**
+     * AI 态请求切换 cursor mode 时，实际应该下发的模式。
+     *
+     * <p>vanilla 在世界内用 {@code GLFW_CURSOR_DISABLED} 抓鼠标；即使不调
+     * {@code glfwSetCursorPos}，这个模式本身也会把系统光标捕获进窗口。AI 态
+     * 要的是“真鼠标自由、游戏内坐标只走逻辑光标”，所以无论 vanilla 请求
+     * NORMAL 还是 DISABLED，一律压成 NORMAL。HUMAN 态原样透传。
+     */
+    public static int cursorModeForAi(boolean ai, int requestedMode) {
+        return ai ? GLFW_CURSOR_NORMAL : requestedMode;
     }
 
     /**
@@ -37,7 +58,8 @@ public final class MouseFocusRules {
      * AI 态下是否跳过系统光标位置写入（{@code GLFW.glfwSetCursorPos}）。
      *
      * <p>AI 且最小化/后台/注入/非注入一律 true：任何路径都不许把真鼠标拽来拽去。
-     * cursor mode（隐藏/抓取）仍允许切换，只抠掉「先摆到正中」这一步。
+     * cursor mode 另行由 {@link #cursorModeForAi(boolean, int)} 强制为不捕获的
+     * {@code GLFW_CURSOR_NORMAL}，不能沿用 vanilla 世界内的 DISABLED。
      */
     public static boolean shouldBlockSystemCursorMove(boolean ai) {
         return ai;

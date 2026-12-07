@@ -131,6 +131,19 @@ class MouseFocusRulesTest {
         assertFalse(MouseFocusRules.shouldBlockSystemCursorMove(false));
     }
 
+    @Test
+    @DisplayName("AI 态拦下世界内 GRABBED，cursor mode 一律压成自由 NORMAL")
+    void aiNeverCapturesSystemCursor() {
+        // 0x34003 = GLFW_CURSOR_DISABLED（vanilla 世界内抓鼠标，会捕获系统光标）
+        assertEquals(MouseFocusRules.GLFW_CURSOR_NORMAL,
+                MouseFocusRules.cursorModeForAi(true, 0x34003));
+        // 界面里的 NORMAL 请求也保持 NORMAL
+        assertEquals(MouseFocusRules.GLFW_CURSOR_NORMAL,
+                MouseFocusRules.cursorModeForAi(true, 0x34001));
+        assertEquals(0x34003, MouseFocusRules.cursorModeForAi(false, 0x34003));
+        assertEquals(0x34001, MouseFocusRules.cursorModeForAi(false, 0x34001));
+    }
+
     // ------------------------------------------------------------------
     // 4. 接管按钮旁路 hitTest
     // ------------------------------------------------------------------

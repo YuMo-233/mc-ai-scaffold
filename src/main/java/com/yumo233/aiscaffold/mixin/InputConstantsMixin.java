@@ -26,9 +26,10 @@ public class InputConstantsMixin {
         if (!MouseFocusRules.shouldBlockSystemCursorMove(AiControl.isAi())) {
             return;
         }
-        // AI 态：绝不改系统光标位置；mode 本身照切（进界面 NORMAL / 回世界 DISABLED 的
-        // 游戏语义保留），转视角与否由 MouseHandler 回调入口断流保证。
-        GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, cursorValue);
+        // AI 态：位置零触碰，cursor mode 也强制成 NORMAL。vanilla 在世界内请求的
+        // GLFW_CURSOR_DISABLED 会隐藏并捕获系统光标，单抠 glfwSetCursorPos 不够。
+        int mode = MouseFocusRules.cursorModeForAi(true, cursorValue);
+        GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, mode);
         ci.cancel();
     }
 }
