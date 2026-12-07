@@ -105,6 +105,11 @@ env:
   # 缓存 key 必须含「调用方仓库 + 场景名」，否则 worldbox 与 yumoai 会互相污染，
   # 跑出「本地明明过了」的假红。GRADLE_USER_HOME 落在工作区里，由 actions/cache 按这个 key 存。
   GRADLE_USER_HOME: ${{ github.workspace }}/.gradle-ci
+  # 云端没有 mcgate（本机窗口槽是单机概念），aiscaffold 的 GateGuard 会因为没有
+  # owner.txt 在 FMLClientSetupEvent 里直接让 mod 加载失败，之后连锁报
+  # 「Mod with id c2me_client_uncapvd not found in ModList」。云端统一关掉它；
+  # 本机调试不走这条 workflow，不受影响。
+  JAVA_TOOL_OPTIONS: -Daiscaffold.gateGuard=off
 
 jobs:
   visual:
