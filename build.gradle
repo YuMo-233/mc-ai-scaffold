@@ -151,6 +151,12 @@ configurations {
     runtimeClasspath.extendsFrom localRuntime
 }
 
+// 把主源码的编译类路径（MDG 生成的 merged jar + brigadier 等库）懒解析成
+// 普通文件集合，给 MixinShadowIntegrityTest 的反射用。必须等 dependencies
+// 块声明完再解析，所以用 provider 延迟到配置收尾；直接 extendsFrom 会把
+// MDG 内部 buildable 文件集合带进 config cache 而无法序列化。
+def modDevTestJars = provider { configurations.compileClasspath.files }
+
 // ---------------------------------------------------------------------------
 // 性能模组档：Sodium / FerriteCore / C2ME。
 //
@@ -244,6 +250,30 @@ dependencies {
     // slf4j-api 编译/运行都要，slf4j-simple 只是让 warn 真能打出来（测试里无副作用）。
     testImplementation 'org.slf4j:slf4j-api:2.0.16'
     testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.16'
+
+    // ---------------------------------------------------------------------------
+    // mixin 护栏单测（MixinShadowIntegrityTest）：
+    // @Shadow 引用目标类里不存在的字段，编译期不报错，客户端一启动就
+    // InvalidMixinException 崩（MouseHandlerMixin 的 window 字段真实翻过车）。
+    // 这条测试用反射把 @Shadow 成员与目标类的真实成员对一遍，缺一个本地就红。
+    // 反射需要两类真身：
+    //   - sponge-mixin 注解类（@Shadow/@Final/@Unique 的运行期读取）
+    //   - MC 与平台类（merged jar + brigadier 等库），来自 ModDevGradle 的
+    //     modDevCompileDependencies，在下方解析后挂进 test 类路径，不发布、
+    //     不进成品 jar。
+    // 下面给 test 任务补上 createMinecraftArtifacts 依赖，保证工件已生成。
+    // ---------------------------------------------------------------------------
+    testImplementation "net.fabricmc:sponge-mixin:0.16.4+mixin.0.8.7"
+    testImplementation files(modDevTestJars)
+    testRuntimeOnly files(modDevTestJars)
+}
+
+tasks.matching { it.name in ['compileTestJava', 'test'] }.configureEach {
+    dependsOn 'createMinecraftArtifacts'
+}
+
+tasks.matching { it.name in ['compileTestJava', 'test'] }.configureEach {
+    dependsOn 'createMinecraftArtifacts'
 }
 
 tasks.named('test', Test).configure {

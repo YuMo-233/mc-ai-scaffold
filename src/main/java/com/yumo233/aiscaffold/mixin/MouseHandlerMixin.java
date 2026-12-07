@@ -33,10 +33,6 @@ public class MouseHandlerMixin implements MouseCursorTarget {
     private Minecraft minecraft;
 
     @Shadow
-    @Final
-    private Window window;
-
-    @Shadow
     private double xpos;
 
     @Shadow
@@ -90,11 +86,15 @@ public class MouseHandlerMixin implements MouseCursorTarget {
     public void aiscaffold$setHumanCursorPosition(double x, double y) {
         this.xpos = x;
         this.ypos = y;
-        aiscaffold$rememberNative(this.window.getWindow(), x, y);
+        Window window = this.minecraft.getWindow();
+        if (window == null) {
+            return;
+        }
+        aiscaffold$rememberNative(window.getWindow(), x, y);
         if (MouseFocusRules.shouldBlockSystemCursorMove(AiControl.isAi())) {
             return;
         }
-        long handle = this.window.getWindow();
+        long handle = window.getWindow();
         if (handle != 0L) {
             GLFW.glfwSetCursorPos(handle, x, y);
         }
@@ -120,7 +120,8 @@ public class MouseHandlerMixin implements MouseCursorTarget {
 
     @Unique
     private void aiscaffold$rememberNative(long windowPointer, double x, double y) {
-        if (windowPointer != this.window.getWindow() || this.minecraft.getWindow() == null) {
+        Window window = this.minecraft.getWindow();
+        if (window == null || windowPointer != window.getWindow()) {
             return;
         }
         aiscaffold$nativeX = x;
