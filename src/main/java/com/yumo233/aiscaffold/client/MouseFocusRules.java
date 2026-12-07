@@ -1,13 +1,18 @@
 package com.yumo233.aiscaffold.client;
 
 /**
- * 鼠标接管的两条纯逻辑（不碰 {@code Minecraft}，方便单测）。
+ * 鼠标所有权的纯逻辑判定。
  *
- * <p>真正落地在两处 mixin 里：{@code MouseHandlerMixin} 用 {@link #preserved}
- * 决定「抓/放指针之后把光标放回哪里」，{@code AbstractContainerScreenMixin}
- * 用 {@link #shouldHideHover} 决定「这一次悬停提示要不要画」。
- * 逻辑单独拎出来，是因为它们都能用几个 {@code double} / {@code boolean} 说清楚，
- * 没必要为了测它们起一个客户端。
+ * <p>这个类是「AI 态 / HUMAN 态谁拥有哪条鼠标通路」的唯一决策点：mixin 与客户端
+ * 代码只负责执行，不在这里再散落第二份 if。所有方法都不 import {@code net.minecraft}，
+ * 可以在纯 JVM 单测里跑（MO3）。
+ *
+ * <p>所有权模型：
+ * <ul>
+ *   <li>AI 态：游戏内坐标只由 {@link LogicalCursor} 写入；系统光标零触碰；
+ *       非注入期人类真鼠标在 GLFW 回调入口整体断流；</li>
+ *   <li>HUMAN 态：原版行为全部还原。</li>
+ * </ul>
  */
 public final class MouseFocusRules {
 
@@ -15,79 +20,123 @@ public final class MouseFocusRules {
     }
 
     /**
-     * AI 接管期间，人类造成的悬停反馈（tooltip / 槽位高亮）是不是该吞掉。
+     * 人类真鼠标是否在 {@code MouseHandler.onMove/onPress/onScroll} 入口整体断流。
      *
-     * <p>两个条件同时满足才吞：
-     * <ul>
-     *   <li>当前是 AI 态——HUMAN 态是人类的游戏，提示照常；</li>
-     *   <li>不在注入期内——AI 自己点出来的悬停（{@code isInjecting()}）要看得见，
-     *       否则 AI 截图自检时永远拿不到提示。</li>
-     * </ul>
+     * <p>AI 且非注入期才断；AI 自己的注入输入不能被自己吞掉，HUMAN 态完全放行。
+     */
+    public static boolean shouldCutHumanMouse(boolean ai, boolean injecting) {
+        return ai && !injecting;
+    }
+
+    /** AI 态下每 tick 把逻辑光标强制同步进 {@code MouseHandler.xpos/ypos}。 */
+    public static boolean shouldSyncLogicalCursor(boolean ai) {
+        return ai;
+    }
+
+    /**
+     * AI 态下是否跳过系统光标位置写入（{@code GLFW.glfwSetCursorPos}）。
      *
-     * @param ai        当前是否 AI 接管
-     * @param injecting 当前是否有 AI 注入正在执行
-     * @return {@code true} 表示这次悬停提示直接不画
+     * <p>AI 且最小化/后台/注入/非注入一律 true：任何路径都不许把真鼠标拽来拽去。
+     * cursor mode（隐藏/抓取）仍允许切换，只抠掉「先摆到正中」这一步。
+     */
+    public static boolean shouldBlockSystemCursorMove(boolean ai) {
+        return ai;
+    }
+
+    /**
+     * AI 态悬停渲染兜底：非注入期不画人类的悬停反馈（tooltip/高亮）。
+     * 与断流是两道闸：断流管事件，这条管已经留在界面状态里的悬停。
      */
     public static boolean shouldHideHover(boolean ai, boolean injecting) {
         return ai && !injecting;
     }
 
     /**
-     * 光标坐标保留策略：{@code grabMouse()}/{@code releaseMouse()} 里 vanilla 会把
-     * {@code xpos/ypos} 写成屏幕正中，这里给出「应该放回哪里」。
+     * 每 tick 同步后 {@code MouseHandler.xpos/ypos} 应该是什么。
      *
-     * <p>能保留就保留（记下来的坐标夹进窗口内）；没有可用的旧坐标才退回正中，
-     * 也就是 vanilla 老行为：
-     * <ul>
-     *   <li>窗口还没尺寸（{@code screenWidth/Height <= 0}），算不出中心，直接给 0；</li>
-     *   <li>一次「看得见的光标位置」都还没记过（{@code hasSaved == false}，
-     *       典型是刚开游戏、鼠标回调还没来过）——没有旧位置可还原；</li>
-     *   <li>记下来的不是有限数（NaN / Infinity，理论上不该出现）；</li>
-     *   <li>坐标跑到窗口外（抓指针期间 GLFW 报的是虚拟坐标、或者缩放/换分辨率之后
-     *       留下的旧值），夹到最近的窗口边上，而不是甩回正中。</li>
-     * </ul>
+     * <p>AI 态取逻辑光标（无效值退回当前值，不凭空造一个正中）；HUMAN 态逻辑光标
+     * 失效，永远返回游戏当前值，一切照旧。坐标夹进窗口，避免把字段写出屏幕。
      *
-     * @param hasSaved     是否记下过「看得见的光标位置」
-     * @param savedX       记下的 x（窗口坐标）
-     * @param savedY       记下的 y（窗口坐标）
-     * @param screenWidth  窗口像素宽
-     * @param screenHeight 窗口像素高
-     * @return 长度 2 的数组：{@code [x, y]}
+     * @return {@code [x, y]}
      */
-    public static double[] preserved(boolean hasSaved, double savedX, double savedY,
-                                     int screenWidth, int screenHeight) {
-        if (screenWidth <= 0 || screenHeight <= 0) {
-            return new double[]{0.0, 0.0};
+    public static double[] syncedPosition(boolean ai, boolean hasLogical,
+                                          double logicalX, double logicalY,
+                                          double currentX, double currentY,
+                                          int windowWidth, int windowHeight) {
+        if (!ai || !hasLogical || !isFinite(logicalX) || !isFinite(logicalY)) {
+            return new double[]{currentX, currentY};
         }
-        double centerX = screenWidth / 2.0;
-        double centerY = screenHeight / 2.0;
-        if (!hasSaved || !Double.isFinite(savedX) || !Double.isFinite(savedY)) {
-            return new double[]{centerX, centerY};
-        }
-        return new double[]{clamp(savedX, screenWidth), clamp(savedY, screenHeight)};
-    }
-
-    /** 把 {@code double} 坐标夹进 {@code [0, limit - 1]}（右上角那一像素是边界）。 */
-    private static double clamp(double value, int limit) {
-        double max = Math.max(0, limit - 1);
-        if (value < 0.0) {
-            return 0.0;
-        }
-        return Math.min(value, max);
+        return new double[]{
+                clampToWindow(logicalX, windowWidth),
+                clampToWindow(logicalY, windowHeight),
+        };
     }
 
     /**
-     * 把 {@code /api/input/move} 传来的坐标夹进窗口范围（右上角那一像素是边界）。
+     * GLFW 回调旁路坐标（窗口屏幕像素）换算成 GUI 坐标。
      *
-     * @param value 请求的坐标
-     * @param limit 窗口边长（像素）
-     * @return {@code [0, max(0, limit - 1)]} 区间内的值
+     * <p>断流后 {@code MouseHandler.xpos/ypos} 不再跟随人类真鼠标，接管按钮的
+     * hitTest 只能用这条旁路。窗口尺寸未知时原样返回，不放大成天文数字。
+     *
+     * @return {@code [guiX, guiY]}
      */
+    public static double[] nativeToGui(double nativeX, double nativeY,
+                                       int windowWidth, int windowHeight,
+                                       int guiWidth, int guiHeight) {
+        if (windowWidth <= 0 || windowHeight <= 0 || guiWidth <= 0 || guiHeight <= 0) {
+            return new double[]{nativeX, nativeY};
+        }
+        return new double[]{
+                nativeX * guiWidth / windowWidth,
+                nativeY * guiHeight / windowHeight,
+        };
+    }
+
+    /** GUI 坐标是否落在接管按钮上（与 {@link TakeoverOverlay} 的绘制矩形一致）。 */
+    public static boolean isInsideTakeoverButton(double guiX, double guiY, double guiWidth) {
+        double left = (guiWidth - TakeoverOverlay.WIDTH) / 2.0;
+        double right = left + TakeoverOverlay.WIDTH;
+        double top = TakeoverOverlay.TOP_MARGIN;
+        double bottom = top + TakeoverOverlay.HEIGHT;
+        return guiX >= left && guiX <= right && guiY >= top && guiY <= bottom;
+    }
+
+    /** 旁路坐标一步到位：换算 GUI 坐标并判定接管按钮。 */
+    public static boolean takeoverHitTest(double nativeX, double nativeY,
+                                          int windowWidth, int windowHeight,
+                                          int guiWidth, int guiHeight) {
+        double[] gui = nativeToGui(nativeX, nativeY, windowWidth, windowHeight, guiWidth, guiHeight);
+        return isInsideTakeoverButton(gui[0], gui[1], guiWidth);
+    }
+
+    /** 既有 API（{@code /api/input/move}）的整数坐标夹取：右下角是 width-1。 */
     public static int clampToWindow(int value, int limit) {
-        int max = Math.max(0, limit - 1);
+        if (limit <= 0) {
+            return 0;
+        }
         if (value < 0) {
             return 0;
         }
-        return Math.min(value, max);
+        if (value >= limit) {
+            return limit - 1;
+        }
+        return value;
+    }
+
+    private static double clampToWindow(double value, int limit) {
+        if (limit <= 0 || !isFinite(value)) {
+            return 0.0;
+        }
+        if (value < 0.0) {
+            return 0.0;
+        }
+        if (value >= limit) {
+            return limit - 1.0;
+        }
+        return value;
+    }
+
+    private static boolean isFinite(double value) {
+        return !Double.isNaN(value) && !Double.isInfinite(value);
     }
 }

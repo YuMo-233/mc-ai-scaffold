@@ -6,6 +6,7 @@
   "mixins": [],
   "client": [
     "MouseHandlerMixin",
+    "InputConstantsMixin",
     "AbstractContainerScreenMixin",
     "GuiGraphicsTooltipMixin",
     "BackupConfirmScreenMixin",

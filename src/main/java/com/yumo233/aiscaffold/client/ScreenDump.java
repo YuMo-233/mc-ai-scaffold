@@ -122,6 +122,7 @@ public final class ScreenDump {
             entry.put("w", 18);
             entry.put("h", 18);
             entry.put("active", true);
+            entry.put("hover", screen.getSlotUnderMouse() == slot);
             if (slot.hasItem()) {
                 entry.put("item", slot.getItem().getHoverName().getString());
                 entry.put("count", slot.getItem().getCount());
@@ -150,6 +151,7 @@ public final class ScreenDump {
         entry.put("w", widget.getWidth());
         entry.put("h", widget.getHeight());
         entry.put("active", widget.active);
+        entry.put("hover", widget.isHovered());
         if (widget == context.focused) {
             entry.put("focused", true);
         }

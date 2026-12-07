@@ -9,93 +9,160 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * G-M3：mixin 里两条纯逻辑的单测。
+ * MO3：鼠标所有权四条纯逻辑的无头单测。
  *
- * <p>被测的是 {@link MouseFocusRules}——它不 import 任何 {@code net.minecraft}
- * 类型，所以能在纯 JVM 里跑（客户端类加载器一个都用不上）。
+ * <p>被测的 {@link MouseFocusRules} 不 import 任何 {@code net.minecraft} 类型，
+ * 纯 JVM 即可运行；客户端 mixin 只执行判定，不在这里启动游戏。
  */
 class MouseFocusRulesTest {
 
+    private static final double EPSILON = 0.0001;
+
     // ------------------------------------------------------------------
-    // AI 态判断：AI 态 + 不在注入期 才吞悬停提示
+    // 1. 断流开关：ai / injecting 四种组合
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("AI 态且不在注入期：吞掉悬停提示")
-    void hidesHoverWhenAiAndNotInjecting() {
+    @DisplayName("AI 且非注入期：人类鼠标在回调入口整体断流")
+    void cutsHumanMouseWhenAiAndNotInjecting() {
+        assertTrue(MouseFocusRules.shouldCutHumanMouse(true, false));
+    }
+
+    @Test
+    @DisplayName("AI 注入期不断流：AI 自己的输入必须能进来")
+    void keepsMouseWhileAiInjects() {
+        assertFalse(MouseFocusRules.shouldCutHumanMouse(true, true));
+    }
+
+    @Test
+    @DisplayName("HUMAN 态两种注入组合都放行")
+    void keepsMouseForHuman() {
+        assertFalse(MouseFocusRules.shouldCutHumanMouse(false, false));
+        assertFalse(MouseFocusRules.shouldCutHumanMouse(false, true));
+    }
+
+    @Test
+    @DisplayName("渲染兜底与断流同语义：AI 非注入期才藏悬停")
+    void hidesHoverOnlyWhenAiAndNotInjecting() {
         assertTrue(MouseFocusRules.shouldHideHover(true, false));
-    }
-
-    @Test
-    @DisplayName("AI 自己注入期间的悬停不吞（AI 截图要看得见自己的操作反馈）")
-    void keepsHoverWhileInjecting() {
         assertFalse(MouseFocusRules.shouldHideHover(true, true));
-    }
-
-    @Test
-    @DisplayName("HUMAN 态照常显示悬停提示")
-    void keepsHoverForHuman() {
         assertFalse(MouseFocusRules.shouldHideHover(false, false));
         assertFalse(MouseFocusRules.shouldHideHover(false, true));
     }
 
     // ------------------------------------------------------------------
-    // 光标坐标保留策略：抓/放指针之后放回哪里
+    // 2. 逻辑光标同步判定
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("记下过的坐标原样保留（不再回屏幕正中）")
-    void keepsCursorInsideWindow() {
-        assertArrayEquals(new double[]{300.0, 300.0},
-                MouseFocusRules.preserved(true, 300.0, 300.0, 1280, 720));
-        assertArrayEquals(new double[]{1.0, 1.0},
-                MouseFocusRules.preserved(true, 1.0, 1.0, 1280, 720));
-        // 只有一条边贴着 0 也算有效坐标（左上角不是「没有位置」）
-        assertArrayEquals(new double[]{0.0, 300.0},
-                MouseFocusRules.preserved(true, 0.0, 300.0, 1280, 720));
+    @DisplayName("AI 态：逻辑光标覆盖 MouseHandler 当前值")
+    void logicalCursorWinsInAi() {
+        assertTrue(MouseFocusRules.shouldSyncLogicalCursor(true));
+        assertArrayEquals(new double[]{300.0, 240.0},
+                MouseFocusRules.syncedPosition(true, true, 300.0, 240.0, 640.0, 360.0, 1280, 720),
+                EPSILON);
     }
 
     @Test
-    @DisplayName("从没记过位置（刚开游戏）退回正中")
-    void fallsBackWithoutSavedPosition() {
+    @DisplayName("HUMAN 态：逻辑光标失效，当前值原样保留")
+    void logicalCursorIgnoredForHuman() {
+        assertFalse(MouseFocusRules.shouldSyncLogicalCursor(false));
         assertArrayEquals(new double[]{640.0, 360.0},
-                MouseFocusRules.preserved(false, 0.0, 0.0, 1280, 720));
-        // 就算传了个像样的坐标，没记过就是没记过
-        assertArrayEquals(new double[]{640.0, 360.0},
-                MouseFocusRules.preserved(false, 300.0, 300.0, 1280, 720));
+                MouseFocusRules.syncedPosition(false, true, 300.0, 240.0, 640.0, 360.0, 1280, 720),
+                EPSILON);
     }
 
     @Test
-    @DisplayName("窗口外的旧坐标夹到最近的窗口边，不甩回正中")
-    void clampsOutsideWindowToEdge() {
+    @DisplayName("AI 态还没有逻辑位置：不凭空造中心，保留当前值")
+    void fallsBackToCurrentWithoutLogicalPosition() {
+        assertArrayEquals(new double[]{111.0, 222.0},
+                MouseFocusRules.syncedPosition(true, false, 300.0, 240.0, 111.0, 222.0, 1280, 720),
+                EPSILON);
+    }
+
+    @Test
+    @DisplayName("逻辑坐标越界夹到窗口边，不甩回正中")
+    void clampsLogicalToWindowEdges() {
         assertArrayEquals(new double[]{1279.0, 300.0},
-                MouseFocusRules.preserved(true, 2000.0, 300.0, 1280, 720));
+                MouseFocusRules.syncedPosition(true, true, 2000.0, 300.0, 0.0, 0.0, 1280, 720),
+                EPSILON);
         assertArrayEquals(new double[]{300.0, 719.0},
-                MouseFocusRules.preserved(true, 300.0, 900.0, 1280, 720));
-        assertArrayEquals(new double[]{0.0, 300.0},
-                MouseFocusRules.preserved(true, -4.0, 300.0, 1280, 720));
+                MouseFocusRules.syncedPosition(true, true, 300.0, 900.0, 0.0, 0.0, 1280, 720),
+                EPSILON);
+        assertArrayEquals(new double[]{0.0, 0.0},
+                MouseFocusRules.syncedPosition(true, true, -8.0, -9.0, 640.0, 360.0, 1280, 720),
+                EPSILON);
     }
 
     @Test
-    @DisplayName("非有限数退回正中")
-    void fallsBackOnNonFinite() {
+    @DisplayName("非有限逻辑坐标退回当前值；窗口没尺寸时同步到 0")
+    void handlesNonFiniteAndZeroSizedWindow() {
         assertArrayEquals(new double[]{640.0, 360.0},
-                MouseFocusRules.preserved(true, Double.NaN, 300.0, 1280, 720));
+                MouseFocusRules.syncedPosition(true, true, Double.NaN, 240.0, 640.0, 360.0, 1280, 720),
+                EPSILON);
         assertArrayEquals(new double[]{640.0, 360.0},
-                MouseFocusRules.preserved(true, 300.0, Double.POSITIVE_INFINITY, 1280, 720));
-    }
-
-    @Test
-    @DisplayName("窗口还没尺寸时给 (0,0)，不除零")
-    void zeroSizedWindow() {
+                MouseFocusRules.syncedPosition(true, true, 300.0, Double.POSITIVE_INFINITY,
+                        640.0, 360.0, 1280, 720),
+                EPSILON);
         assertArrayEquals(new double[]{0.0, 0.0},
-                MouseFocusRules.preserved(true, 300.0, 300.0, 0, 0));
-        assertArrayEquals(new double[]{0.0, 0.0},
-                MouseFocusRules.preserved(true, 300.0, 300.0, -1, 720));
+                MouseFocusRules.syncedPosition(true, true, 300.0, 240.0, 640.0, 360.0, 0, 720),
+                EPSILON);
     }
 
     // ------------------------------------------------------------------
-    // /api/input/move 的坐标夹取
+    // 3. 系统光标拦截判定
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("AI 态任何后台/注入组合都禁止 glfwSetCursorPos")
+    void blocksSystemCursorMoveWheneverAi() {
+        assertTrue(MouseFocusRules.shouldBlockSystemCursorMove(true));
+    }
+
+    @Test
+    @DisplayName("HUMAN 态系统光标照常移动")
+    void allowsSystemCursorMoveForHuman() {
+        assertFalse(MouseFocusRules.shouldBlockSystemCursorMove(false));
+    }
+
+    // ------------------------------------------------------------------
+    // 4. 接管按钮旁路 hitTest
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("旁路坐标按 GUI 缩放换算")
+    void convertsNativeToGui() {
+        assertArrayEquals(new double[]{160.0, 16.0},
+                MouseFocusRules.nativeToGui(640.0, 64.0, 1280, 720, 320, 180),
+                EPSILON);
+        // 尺寸未知时原样返回，不除零、不放大
+        assertArrayEquals(new double[]{640.0, 64.0},
+                MouseFocusRules.nativeToGui(640.0, 64.0, 0, 720, 320, 180),
+                EPSILON);
+    }
+
+    @Test
+    @DisplayName("旁路坐标命中接管按钮中心；别处不命中")
+    void takeoverHitTestUsesNativePosition() {
+        // 1280x720 窗口、320x180 GUI：按钮中心 GUI(160,16) = 物理(640,64)
+        assertTrue(MouseFocusRules.takeoverHitTest(640.0, 64.0, 1280, 720, 320, 180));
+        assertFalse(MouseFocusRules.takeoverHitTest(100.0, 100.0, 1280, 720, 320, 180));
+        // 同一个物理点，窗口缩放不同也必须按缩放重新判定
+        assertFalse(MouseFocusRules.takeoverHitTest(640.0, 64.0, 1280, 720, 640, 360));
+    }
+
+    @Test
+    @DisplayName("接管按钮矩形与 TakeoverOverlay 的绘制常量一致")
+    void takeoverButtonBoundsMatchOverlay() {
+        int guiWidth = 320;
+        double centerX = (guiWidth - TakeoverOverlay.WIDTH) / 2.0 + TakeoverOverlay.WIDTH / 2.0;
+        double centerY = TakeoverOverlay.TOP_MARGIN + TakeoverOverlay.HEIGHT / 2.0;
+        assertTrue(MouseFocusRules.isInsideTakeoverButton(centerX, centerY, guiWidth));
+        assertFalse(MouseFocusRules.isInsideTakeoverButton(centerX, centerY + TakeoverOverlay.HEIGHT, guiWidth));
+    }
+
+    // ------------------------------------------------------------------
+    // 既有 API 的整数坐标夹取
     // ------------------------------------------------------------------
 
     @Test
