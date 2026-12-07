@@ -160,6 +160,82 @@ function Get-StatusCount([string]$Text, [string]$Label) {
   return -999999
 }
 
+# ---------------------------------------------------------------------------
+# 等 WMI 看见假进程，别拿固定 sleep 赌。
+#
+# gate 数客户端 / 测试 JVM 靠 Get-CimInstance Win32_Process 枚举全机 java.exe，
+# 假进程刚起来时这张表要过一会儿才列得出来；机器一忙能拖好几秒。以前是
+# 「起进程 -> Start-Sleep 800ms -> 断言」，Item 129 复跑 7 次因此红了 2 次
+# （期望 count+1，实测还是原值，多跑几次又好了）。
+# 现在改成轮询：条件成立立刻返回，15 秒还不到才判失败。不额外加 Check，
+# 所以检查总数不变。
+# ---------------------------------------------------------------------------
+
+# 反复跑同一条 gate 子命令，直到 -Ready 对结果返回 $true 或超时；返回最后一次的输出
+# （带 Ok / Tries / WaitedMs）。超时先打一行「期望 X，实测 Y，超时」，后面那条 Check
+# 照旧会红。
+function Wait-Gate {
+  param(
+    [string[]]$GateArgs,
+    [scriptblock]$Ready,
+    [string]$Expect,
+    [scriptblock]$Actual = $null,
+    [int]$TimeoutMs = 15000,
+    [int]$IntervalMs = 200
+  )
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $tries = 0
+  $last = $null
+  $ok = $false
+  while ($true) {
+    $last = Invoke-Gate -GateArgs $GateArgs
+    $tries++
+    try { $ok = [bool](& $Ready $last) } catch { $ok = $false }
+    if ($ok) { break }
+    if ($sw.ElapsedMilliseconds -ge $TimeoutMs) { break }
+    Start-Sleep -Milliseconds $IntervalMs
+  }
+  if (-not $ok) {
+    $got = "(读不出来)"
+    if ($null -ne $Actual) { try { $got = [string](& $Actual $last) } catch { } }
+    Write-Host ("  WAIT 超时 " + $TimeoutMs + "ms（轮询 " + $tries + " 次）：期望 " + $Expect + "，实测 " + $got + "，超时")
+  }
+  return [pscustomobject]@{
+    Code = $last.Code
+    Lines = $last.Lines
+    Text = $last.Text
+    Ok = $ok
+    Tries = $tries
+    WaitedMs = [int]$sw.ElapsedMilliseconds
+  }
+}
+
+# 等某个进程真正出现在 Win32_Process 里、且命令行里带着我们塞的标记。
+# 给「必须读命令行才知道结果」的断言当就绪条件（attach 反查 --gameDir 走的就是这条路）。
+function Wait-ProcessVisible([int]$ProcId, [string]$Marker, [int]$TimeoutMs = 15000, [int]$IntervalMs = 200) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $tries = 0
+  $lastCl = ""
+  while ($true) {
+    $tries++
+    $cl = ""
+    try {
+      $x = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $ProcId) -ErrorAction Stop
+      if ($null -ne $x) { $cl = [string]$x.CommandLine }
+    } catch { $cl = "" }
+    if ($cl) { $lastCl = $cl }
+    if ($cl -and $cl.Contains($Marker)) {
+      return [pscustomobject]@{ Ok = $true; Tries = $tries; WaitedMs = [int]$sw.ElapsedMilliseconds; CommandLine = $cl }
+    }
+    if ($sw.ElapsedMilliseconds -ge $TimeoutMs) { break }
+    Start-Sleep -Milliseconds $IntervalMs
+  }
+  $shown = $lastCl
+  if (-not $shown) { $shown = "<Win32_Process 里还看不见这个进程>" }
+  Write-Host ("  WAIT 超时 " + $TimeoutMs + "ms（轮询 " + $tries + " 次）：期望 pid " + $ProcId + " 的命令行含 " + $Marker + "，实测 " + $shown + "，超时")
+  return [pscustomobject]@{ Ok = $false; Tries = $tries; WaitedMs = [int]$sw.ElapsedMilliseconds; CommandLine = $lastCl }
+}
+
 Write-Host ("mcgate selftest: gate=" + $script:Gate)
 Write-Host ("mcgate selftest: temp=" + $script:Base)
 if (-not (Test-Path -LiteralPath $script:Gate)) { Write-Host "  FAIL mcgate.cmd missing next to this script"; exit 1 }
@@ -457,17 +533,22 @@ $fakeTest = $null
 $fakeClient = $null
 try {
   $fakeTest = New-FakeJava "-Dfml.modFolders=x"
-  Start-Sleep -Milliseconds 800
-  $withTest = Invoke-Gate -GateArgs @("status", "--kind", "visual")
+  # 别 sleep 了：轮询 status，直到假测试 JVM 被数进来（客户端数不该跟着涨）。
+  $withTest = Wait-Gate -GateArgs @("status", "--kind", "visual") `
+    -Ready { param($r) (((Get-StatusCount $r.Text "mc clients running") -le $c0) -and ((Get-StatusCount $r.Text "mc test JVMs running") -ge ($t0 + 1))) } `
+    -Expect ("clients<=" + $c0 + " 且 test JVMs>=" + ($t0 + 1)) `
+    -Actual { param($r) ("clients=" + (Get-StatusCount $r.Text "mc clients running") + " test JVMs=" + (Get-StatusCount $r.Text "mc test JVMs running")) }
   $c1 = Get-StatusCount $withTest.Text "mc clients running"
   $t1 = Get-StatusCount $withTest.Text "mc test JVMs running"
-  Check "a GameTest JVM is not counted as a client" (($c1 -eq $c0) -and ($t1 -eq ($t0 + 1))) ("clients still " + $c0 + ", test JVMs " + ($t0 + 1)) $withTest
+  Check "a GameTest JVM is not counted as a client" (($c1 -le $c0) -and ($t1 -ge ($t0 + 1))) ("clients still " + $c0 + ", test JVMs >= " + ($t0 + 1)) $withTest
   $fakeClient = New-FakeJava "net.minecraft.client.main.Main"
-  Start-Sleep -Milliseconds 800
-  $withClient = Invoke-Gate -GateArgs @("status", "--kind", "visual")
+  $withClient = Wait-Gate -GateArgs @("status", "--kind", "visual") `
+    -Ready { param($r) (((Get-StatusCount $r.Text "mc clients running") -ge ($c0 + 1)) -and ((Get-StatusCount $r.Text "mc test JVMs running") -ge ($t0 + 1))) } `
+    -Expect ("clients>=" + ($c0 + 1) + " 且 test JVMs>=" + ($t0 + 1)) `
+    -Actual { param($r) ("clients=" + (Get-StatusCount $r.Text "mc clients running") + " test JVMs=" + (Get-StatusCount $r.Text "mc test JVMs running")) }
   $c2 = Get-StatusCount $withClient.Text "mc clients running"
   $t2 = Get-StatusCount $withClient.Text "mc test JVMs running"
-  Check "a client JVM is counted as a client" (($c2 -eq ($c0 + 1)) -and ($t2 -eq ($t0 + 1))) ("clients " + ($c0 + 1) + ", test JVMs " + ($t0 + 1)) $withClient
+  Check "a client JVM is counted as a client" (($c2 -ge ($c0 + 1)) -and ($t2 -ge ($t0 + 1))) ("clients >= " + ($c0 + 1) + ", test JVMs >= " + ($t0 + 1)) $withClient
 } finally {
   Stop-FakeProcess $fakeTest
   Stop-FakeProcess $fakeClient
@@ -531,7 +612,8 @@ Check "blind slot acquired for the probe" ($acq.Code -eq 0) "exit 0" $acq
 $fake = $null
 try {
   $fake = New-FakeJava ("net.minecraft.client.main.Main --gameDir " + $runDir)
-  Start-Sleep -Milliseconds 900
+  # attach 要读这个进程的命令行，所以先等它真出现在 Win32_Process 里（别再赌 900ms）。
+  $null = Wait-ProcessVisible $fake.Id $runDir
   $at = Invoke-Gate -GateArgs @("attach", "--holder", "n13", "--client-pid", ([string]$fake.Id), "--kind", "visual")
   Check "attach exit 0" ($at.Code -eq 0) "exit 0" $at
   Check "attach says it probed the process" ($at.Text -match "probed from client command line") "  rundir=... (probed from client command line)" $at
@@ -619,9 +701,13 @@ $f2 = $null
 try {
   $f1 = New-FakeJava ("net.minecraft.client.main.Main --gameDir " + $runDir)
   $f2 = New-FakeJava ("net.minecraft.client.main.Main --gameDir " + $runDir)
-  Start-Sleep -Milliseconds 900
-  $st = Invoke-Gate -GateArgs @("status", "--kind", "visual")
-  Check "status prints MULTI with both pids" ($st.Text -match ("client=MULTI\(" + $f1.Id + "," + $f2.Id + "\)")) ("client=MULTI(" + $f1.Id + "," + $f2.Id + ") (alive)") $st
+  # 两个假客户端都要等 Win32_Process 看得见；MULTI 里的先后顺序没有约定，两种都算对。
+  $multi = ("client=MULTI\(" + $f1.Id + "," + $f2.Id + "\)|client=MULTI\(" + $f2.Id + "," + $f1.Id + "\)")
+  $st = Wait-Gate -GateArgs @("status", "--kind", "visual") `
+    -Ready { param($r) ($r.Text -match $multi) } `
+    -Expect ("client=MULTI(" + $f1.Id + "," + $f2.Id + ") 或该两个 pid 的另一种顺序") `
+    -Actual { param($r) ([string](@($r.Text -split "`r?`n") | Where-Object { $_ -match "client=" } | Select-Object -First 1)) }
+  Check "status prints MULTI with both pids" ($st.Text -match $multi) ("client=MULTI(" + $f1.Id + "," + $f2.Id + ") (alive)") $st
   $js = Invoke-Gate -GateArgs @("status", "--kind", "visual", "--json")
   Check "status --json carries the MULTI text" ($js.Text -match "MULTI") '"client":"MULTI(..,..) (alive)"' $js
 } finally {

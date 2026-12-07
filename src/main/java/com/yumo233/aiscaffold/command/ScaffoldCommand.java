@@ -5,6 +5,8 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
+import com.yumo233.aiscaffold.config.ScaffoldConfig;
+import com.yumo233.aiscaffold.config.ScaffoldConfigReport;
 import com.yumo233.aiscaffold.core.FunctionRegistry;
 import com.yumo233.aiscaffold.core.ScaffoldScheduler;
 import com.yumo233.aiscaffold.core.ScaffoldServer;
@@ -12,6 +14,7 @@ import com.yumo233.aiscaffold.http.JsonUtil;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import net.neoforged.fml.loading.FMLPaths;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,9 +32,18 @@ import java.util.Map;
  *   <li>{@code /scaffold tasks} —— 列出当前定时任务</li>
  *   <li>{@code /scaffold cancel <id>} —— 取消一个定时任务</li>
  *   <li>{@code /scaffold http} —— 显示本地 HTTP 服务状态</li>
+ *   <li>{@code /scaffold config} —— 打印配置文件在哪、每个开关的生效值、改完要不要重启</li>
  * </ul>
+ *
+ * <p>同一棵指令树同时挂在 {@code /scaffold} 和 {@code /aiscaffold} 两个根下（后者是
+ * 文档和习惯里的叫法，功能完全一样），所以 {@code /aiscaffold config} 也能用。
  */
 public final class ScaffoldCommand {
+
+    /** 主根。 */
+    private static final String ROOT_SCAFFOLD = "scaffold";
+    /** 别名根，和主根走同一份实现。 */
+    private static final String ROOT_ALIAS = "aiscaffold";
 
     private static final int OP_LEVEL = 2;
 
@@ -39,8 +51,13 @@ public final class ScaffoldCommand {
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        registerTree(dispatcher, ROOT_SCAFFOLD);
+        registerTree(dispatcher, ROOT_ALIAS);
+    }
+
+    private static void registerTree(CommandDispatcher<CommandSourceStack> dispatcher, String root) {
         dispatcher.register(
-                Commands.literal("scaffold")
+                Commands.literal(root)
                         .requires(source -> source.hasPermission(OP_LEVEL))
                         .then(Commands.literal("list").executes(ScaffoldCommand::list))
                         .then(Commands.literal("state").executes(ScaffoldCommand::state))
@@ -66,6 +83,7 @@ public final class ScaffoldCommand {
                                 .then(Commands.argument("id", StringArgumentType.word())
                                         .executes(ScaffoldCommand::cancel)))
                         .then(Commands.literal("http").executes(ScaffoldCommand::http))
+                        .then(Commands.literal("config").executes(ScaffoldCommand::config))
         );
     }
 
@@ -185,13 +203,42 @@ public final class ScaffoldCommand {
     }
 
     private static int http(CommandContext<CommandSourceStack> ctx) {
+        String text = "本地 HTTP 服务：" + httpStatus();
+        ctx.getSource().sendSuccess(() -> Component.literal(text), false);
+        return Command.SINGLE_SUCCESS;
+    }
+
+    /** HTTP 服务当前状态（「/scaffold http」和「config」共用一句话，别两处各说各的）。 */
+    private static String httpStatus() {
         String host = "127.0.0.1";
         int port = ScaffoldServer.httpPort();
-        boolean running = ScaffoldServer.isRunning() && ScaffoldServer.httpServer() != null;
-        String text = running
-                ? "本地 HTTP 服务：http://" + host + ":" + port + "（运行中）"
-                : "本地 HTTP 服务没有启动（端口被占用或 enabled=false，游戏照常运行）";
-        ctx.getSource().sendSuccess(() -> Component.literal(text), false);
+        if (ScaffoldServer.isRunning() && ScaffoldServer.httpServer() != null) {
+            return "http://" + host + ":" + port + "（运行中）";
+        }
+        return "没有启动（端口被占用或 enabled=false，游戏照常运行）";
+    }
+
+    /**
+     * {@code /aiscaffold config}：配置文件到底在哪、现在生效的是什么、改完要不要重启。
+     *
+     * <p>文案全部由 {@link ScaffoldConfigReport} 生成（纯 java.nio，不碰 Minecraft，
+     * 所以有纯 JVM 单测盯着），这里只负责取运行时值和眼下这一份快照。
+     */
+    private static int config(CommandContext<CommandSourceStack> ctx) {
+        ScaffoldConfig.Snapshot snapshot = ScaffoldConfig.snapshot();
+        ScaffoldConfigReport.Values values = new ScaffoldConfigReport.Values(
+                snapshot.httpEnabled(),
+                snapshot.httpPort(),
+                snapshot.httpToken(),
+                snapshot.schedulerMaxTasks(),
+                snapshot.clientGateGuard(),
+                snapshot.clientAutoConfirmExperimentalWorld(),
+                snapshot.clientAutoDismissBlockingScreens());
+        List<String> lines = new ArrayList<>(ScaffoldConfigReport.lines(FMLPaths.CONFIGDIR.get(), values));
+        lines.add("[AI Scaffold] 本地 HTTP 服务：" + httpStatus());
+        for (String line : lines) {
+            ctx.getSource().sendSuccess(() -> Component.literal(line), false);
+        }
         return Command.SINGLE_SUCCESS;
     }
 
