@@ -91,6 +91,18 @@ public final class MouseFocusRules {
     }
 
     /**
+     * GLFW 系统边界的光标模式判据（最后出口，MO-GRAB-1）。
+     *
+     * <p>不管调用方是谁（vanilla、worldbox、任何第三方 mod），只要往
+     * {@code glfwSetInputMode(window, GLFW_CURSOR, value)} 写了非 NORMAL 的捕获档，
+     * 在这里再校一次：AI 态一律 NORMAL；窗口失焦也一律 NORMAL（即使某个 mod 没查
+     * 焦点就抓）。只有「人类态 + 窗口聚焦」原样透传，正常游玩零变化。
+     */
+    public static int cursorModeAtGlfwBoundary(boolean ai, boolean focused, int requestedMode) {
+        return (!ai && focused) ? requestedMode : GLFW_CURSOR_NORMAL;
+    }
+
+    /**
      * 人类真鼠标是否在 {@code MouseHandler.onMove/onPress/onScroll} 入口整体断流。
      *
      * <p>AI 且非注入期才断；AI 自己的注入输入不能被自己吞掉，HUMAN 态完全放行。

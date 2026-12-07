@@ -42,6 +42,7 @@ class MixinShadowIntegrityTest {
     private static final List<Class<?>> MIXIN_CLASSES = List.of(
             MouseHandlerMixin.class,
             InputConstantsMixin.class,
+            GlfwCursorBoundaryMixin.class,
             MinecraftFocusMixin.class,
             AbstractContainerScreenMixin.class,
             GuiGraphicsTooltipMixin.class,
