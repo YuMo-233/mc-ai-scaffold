@@ -6,6 +6,7 @@
 - 客户端端口：`25703`
 - 实现提交：`254c9da 鼠标所有权模型`
 - MO-OSCUR 修复提交：`c9165bd 修正AI光标模式`
+- MO-FOCUS 修复提交：`d276395 焦点归还光标`
 
 ## 结论
 
@@ -17,10 +18,17 @@ MO-OSCUR 后，代码审查确认旧实现有一个真缺陷：AI 态在世界�
 一律压成 `GLFW_CURSOR_NORMAL`（HUMAN 原样透传），并新增单测
 `MouseFocusRulesTest.aiNeverCapturesSystemCursor`。
 
-真机门禁 MO4 ~ MO8、MO-FP、MO-OSCUR 本轮 **未跑**：拿到独占窗口时可用内存只有
-2.35GB，低于协调者定的 2.6GB 启动门槛；窗口剩余约 8 分钟，不足以完成约 4 分钟启动加
-六条门禁。按要求没有硬起客户端，20:58 前不占槽。下面逐条写清已跑命令、实际读数和
-未跑原因，没有把未跑项写成通过。
+协调者随后补报 MO-FOCUS：主人后台启动客户端时系统鼠标被持续抓取，要切一次前台→后台
+才解除。根因在 vanilla 链路：`Window.onFocus` 只调
+`Minecraft.setWindowActive(boolean)`，而这个方法只写一个 boolean，既不释放已抓取的
+指针，也不改 cursor mode；后台窗口可以一直持有 `GLFW_CURSOR_DISABLED`。修复提交
+`d276395` 把光标模式判据改成「窗口聚焦 + HUMAN + 在世界里 + 无 Screen」唯一放行捕获，
+其余全部 NORMAL，并在 `Minecraft.setWindowActive` TAIL 接上焦点同步：失焦立刻释放
+指针并强制 NORMAL（不摆系统光标），重新聚焦时按当前状态重新决定。
+
+真机门禁 MO4 ~ MO8、MO-FP、MO-OSCUR、MO-FOCUS-1、MO-FOCUS-2 本轮 **未跑**：上一窗口
+可用内存只有 2.35GB，低于协调者定的 2.6GB 启动门槛；MO-FOCUS 窗口尚未派发。下面
+逐条写清已跑命令、实际读数和未跑原因，没有把未跑项写成通过。
 
 ## 环境与准备
 
@@ -158,6 +166,16 @@ restored   cursor=900,250 yaw=0.0 pitch=0.0 grabbed=false mouse=296.0,6.5
 - [ ] MO-OSCUR: AI 态点进世界窗口，系统光标不得被捕获、视角不得转
   - CHECK: AI 态且游戏内没有打开任何 Screen 时，真人用 OS 级点击把鼠标点进游戏窗口；随后用 `Cursor.Position` 在窗口内移动并采样 `/api/state` 的 yaw/pitch、`/api/input/cursor`、`/api/control`，再用 OS 级点击顶部接管胶囊
   - EXPECT: 系统光标保持自由可见，不被游戏捕获或锁定在窗口内；移动鼠标时 yaw/pitch 完全不变；顶部接管按钮仍可点并切到 human；`GLFW_CURSOR_DISABLED` 不得出现在 AI 态任何路径
+  - CWD: .
+
+- [ ] MO-FOCUS-1: 后台启动客户端不抢系统鼠标
+  - CHECK: 在另一个应用持有焦点的状态下启动 MC 客户端并让世界加载完成；全程主人在别的窗口里用 OS 级移动/点击，记录每步 `Cursor.Position`、`/api/health` 时间线与截屏（只落盘）
+  - EXPECT: 系统光标全程不消失、不被锁进 MC 窗口、不被拽到 MC 窗口中心；别的应用里移动/点击不受影响；游戏后台不动（无 AI 指令时）
+  - CWD: .
+
+- [ ] MO-FOCUS-2: 失焦立刻释放，聚焦按状态重判
+  - CHECK: 前台世界内先让 vanilla 抓到光标（HUMAN 无界面），确认 `Cursor.Position` 被锁；用键盘 Alt+Tab 切走（不点别的窗口按钮），立刻采样 `Cursor.Position` 与 GLFW cursor mode；再 Alt+Tab 切回，观察 HUMAN 是否按 vanilla 重新抓取、AI 态是否保持 NORMAL
+  - EXPECT: 切走瞬间系统光标恢复自由、可见；窗口后台期间 mode 保持 NORMAL；切回 HUMAN 世界无界面时才允许重新抓取，AI 态/界面中永远 NORMAL
   - CWD: .
 
 ## 门禁实际读数
@@ -346,6 +364,68 @@ EXPECT：系统光标保持自由可见，不被游戏捕获或锁定在窗口�
 - 本地构建：`./gradlew build -x test` -> `BUILD SUCCESSFUL in 6s`；
   jar 更新为 239727 bytes，已同步 `run/mods/aiscaffold-1.0.0.jar`。
 - 云单测与云构建：见下文 MO2/MO3 的 `c9165bd` 轮结果。
+
+### MO-FOCUS-1 后台启动不抢鼠标：**未跑（窗口未派发）；代码缺陷已修**
+
+CHECK：在另一个应用持有焦点的状态下启动 MC 客户端并让世界加载完成；全程主人在别的
+窗口里用 OS 级移动/点击，记录每步 `Cursor.Position`、`/api/health` 时间线与截屏。
+
+EXPECT：系统光标全程不消失、不被锁进 MC 窗口、不被拽到 MC 窗口中心；别的应用里
+移动/点击不受影响。
+
+实际读数：**未跑**，没有真机结论。主人报的症状对应旧版本链路，代码审查确认根因：
+
+- vanilla 证据（`~/.gradle/caches/neoformruntime/` 源码 jar 抽取）：
+  - `com/mojang/blaze3d/platform/Window.java:271` 的 `onFocus(long, boolean)` 只调
+    `this.eventHandler.setWindowActive(hasFocus)`；
+  - `net/minecraft/client/Minecraft.java:2713` 的 `setWindowActive(boolean)` 只写
+    `this.windowActive = focused`，不释放指针、不改 cursor mode；
+  - `net/minecraft/client/MouseHandler.java:387` 的 `releaseMouse()` 没有焦点判断，
+    `grabMouse()`（`:369`）只有在 `isWindowActive()` 为 true 时才动作——所以后台
+    拿着 `GLFW_CURSOR_DISABLED` 的状态没有任何 vanilla 路径会主动清掉。
+- 修法（提交 `d276395`）：
+  - `MouseFocusRules` 新增 `mayCaptureSystemCursor(ai, focused, inWorld, noScreen)`、
+    `cursorModeForState(...)`、`shouldRegrabOnFocusGained(...)`：唯一放行捕获的组合是
+    「窗口聚焦 + HUMAN + 在世界里 + 无 Screen」，其余一律 `GLFW_CURSOR_NORMAL`；
+  - `InputConstantsMixin` 改按 `cursorModeForState` 重决定模式：AI 或失焦路径零触碰
+    系统光标并压成 NORMAL；只有聚焦人类的正常流转保留 vanilla 摆位；
+  - 新增 `MinecraftFocusMixin`（mixins json 已注册）在
+    `Minecraft.setWindowActive(Z)V` TAIL 接 `WindowFocusSync`；
+  - 新增 `WindowFocusSync`：失焦时若指针被抓立刻 `releaseMouse()` 并强制 NORMAL
+    （release 内部的 `grabOrReleaseMouse` 因失焦被拦，不会把系统光标拽回中心）；
+    重新聚焦只有 HUMAN 世界无界面才按 vanilla `grabMouse()` 抓回。
+
+### MO-FOCUS-2 失焦即放：**未跑（窗口未派发）；行为由焦点同步实现**
+
+CHECK：前台世界内先让 vanilla 抓到光标（HUMAN 无界面），确认 `Cursor.Position` 被锁；
+用键盘 Alt+Tab 切走，立刻采样 `Cursor.Position`；再切回观察 HUMAN 是否按 vanilla
+重新抓取、AI 态是否保持 NORMAL。
+
+EXPECT：切走瞬间系统光标恢复自由、可见；窗口后台期间 mode 保持 NORMAL；切回 HUMAN
+世界无界面时才允许重新抓取，AI 态/界面中永远 NORMAL。
+
+实际读数：**未跑**。行为入口就是上面 `MinecraftFocusMixin`/`WindowFocusSync` 的
+失焦/聚焦同步。
+
+- 本地验证（新规矩允许本地跑单测）：
+  - `./gradlew build --console=plain` -> `BUILD SUCCESSFUL in 30s`（含单测）；
+  - 全仓单测 **63** 条全过；其中 `MouseFocusRulesTest` **19** 条、0 失败
+    （新增 `onlyFocusedHumanInWorldWithoutScreenMayCapture`、
+    `cursorModeFollowsFocusAndOwnership`、`regrabOnlyHumanInWorldWithoutScreen`）；
+  - jar `build/libs/aiscaffold-1.0.0.jar` 更新为 **243039 bytes**，已同步
+    `run/mods/aiscaffold-1.0.0.jar`；
+  - 新类产物：`client/WindowFocusSync.class` 3365 bytes、
+    `mixin/MinecraftFocusMixin.class` 1139 bytes、
+    `client/MouseFocusRules.class` 3518 bytes、
+    `mixin/InputConstantsMixin.class` 2068 bytes。
+- 全仓排查（`glfwSetInputMode|grabOrReleaseMouse|grabMouse\(|releaseMouse\(`）：
+  - 光标模式写入只剩 `InputConstantsMixin` 与 `WindowFocusSync` 两处，均走
+    `MouseFocusRules` 判定；
+  - `AiControl.java:178/:189` 的 `releaseMouse/grabMouse` 是状态切换的正常入口，
+    走 vanilla `MouseHandler` 并被 InputConstants 闸门重决定；
+  - `MouseHandlerMixin.java:99` 的 `GLFW.glfwSetCursorPos` 只属于 HUMAN 调试移动，
+    AI 态由 `shouldBlockSystemCursorMove` 拦住；`InputConstants.updateRawMouseInput`
+    的 `glfwSetInputMode` 是 RAW_MOUSE_MOTION，不是 `GLFW_CURSOR`，不属于捕获链路。
 
 ## 本轮窗口记录与后续
 
