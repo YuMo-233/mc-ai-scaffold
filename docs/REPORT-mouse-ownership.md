@@ -42,9 +42,19 @@ MO-OSCUR 后，代码审查确认旧实现有一个真缺陷：AI 态在世界�
 字段，所有窗口句柄改走 `this.minecraft.getWindow()`；新增 `MixinShadowIntegrityTest`
 用反射把每个 `@Shadow` 字段/方法与目标类真实成员对一遍，以后影子不存在的成员本地就红。
 
-真机门禁 MO4 ~ MO8、MO-FP、MO-OSCUR、MO-FOCUS-1、MO-FOCUS-2 本轮 **未跑**：上一窗口
-可用内存只有 2.35GB，低于协调者定的 2.6GB 启动门槛；MO-FOCUS 窗口尚未派发。下面
-逐条写清已跑命令、实际读数和未跑原因，没有把未跑项写成通过。
+主人又给出一条现场观察：主世界第一人称正常，进 worldbox 3D 视角就被强控。只读排查
+`D:/app/小游戏mod` 后确认 worldbox 没有绕过 vanilla 单点的直接 GLFW 写（见 MO-GRAB-1
+节的调用点清单），它全部走 `MouseHandler.grabMouse()/releaseMouse()` →
+`InputConstants.grabOrReleaseMouse`，这条已被 `InputConstantsMixin` 拦住。但任何第三方
+mod 都可以绕开 vanilla 直调 LWJGL，所以按「在写入系统的唯一出口再校一次」补了
+`GlfwCursorBoundaryMixin`（提交 `37578fe`）：`org.lwjgl.glfw.GLFW` 的
+`glfwSetInputMode(window, GLFW_CURSOR, value)` 与 `glfwSetCursorPos` 两个静态方法是
+光标真正落到操作系统的最后出口，AI 态下捕获请求一律改写成 NORMAL 下发（不是 cancel，
+否则已捕获的错误模式放不掉）、位置写入直接 cancel；人类聚焦时原样透传，正常游玩零变化。
+
+真机门禁 MO4 ~ MO8、MO-FP、MO-OSCUR、MO-FOCUS-1、MO-FOCUS-2、MO-GRAB-1 本轮 **未跑**：
+上一窗口可用内存只有 2.35GB，低于协调者定的 2.6GB 启动门槛；MO-FOCUS/MO-GRAB-1 窗口
+尚未派发。下面逐条写清已跑命令、实际读数和未跑原因，没有把未跑项写成通过。
 
 ## 环境与准备
 
@@ -491,6 +501,63 @@ EXPECT：切走瞬间系统光标恢复自由、可见；窗口后台期间 mode
 实际读数：**未跑**。行为入口就是上面 `MinecraftFocusMixin`/`WindowFocusSync` 的
 失焦/聚焦同步。
 
+### MO-GRAB-1 AI 态 3D 视角强控：**未跑（窗口未派发）；worldbox 排查完成，GLFW 出口兜底已实现**
+
+背景（主人现场观察原话大意）：主世界第一人称鼠标正常，进了世界盒子的 3D 视角
+就容易被强控。
+
+CHECK：AI 态进 worldbox 沙盘（俯瞰段与近景段都试），系统光标必须可见、自由、
+不被锁进窗口；OS 级移动鼠标时画面/视角不得被拽；退出沙盘回主世界同样正常。
+
+EXPECT：无论 worldbox 每帧调 `grabMouse()`（近景段 `grabMouseForNear`）还是
+`releaseMouse()`（俯瞰段），AI 态下系统光标 mode 恒为 `GLFW_CURSOR_NORMAL`；
+`glfwSetCursorPos` 在 AI 态全路径为 no-op。
+
+**worldbox 侧调用点排查（只读 `D:/app/小游戏mod`，未改动它）**：
+
+| 调用点 | 代码 | 走哪条路 | 是否被我们拦住 |
+| --- | --- | --- | --- |
+| 俯瞰段放开鼠标 | `SandboxCameraController.releaseMouseForOverview`（:318-324）→ `MouseHandler.releaseMouse()` | `MouseHandler.releaseMouse` → `InputConstants.grabOrReleaseMouse`（RELEASE） | 是，`InputConstantsMixin` |
+| 近景段抓回鼠标 | `SandboxCameraController.grabMouseForNear`（:327-338）→ `MouseHandler.grabMouse()`，每帧（`RenderFrameEvent.Pre`，:74-94） | `MouseHandler.grabMouse` → `InputConstants.grabOrReleaseMouse`（GRAB=DISABLED） | 是，`InputConstantsMixin` 压成 NORMAL |
+| 离开沙盘抓回 | `SandboxCameraController.leaveSandbox`（:341-367）→ `MouseHandler.grabMouse()` | 同上 | 是 |
+| 俯瞰段不抓原版请求 | `worldbox` 自己的 `mixin/MouseHandlerMixin.skipGrabInOverview`（HEAD cancel `grabMouse`） | cancel 后不触达 `InputConstants` | 不需要 |
+| 过渡期断视角 | `worldbox` `MouseHandlerMixin.blockLookDuringFade`（HEAD cancel `onMove`） | 与我们的 `onMove` 断流并存，均为 HEAD cancel | 不需要 |
+| 读光标位置/状态 | `PlacementInput`/`PlacementOverlay`/`SandboxInputHandler`/`ViewCommands` 读 `xpos()/ypos()/isMouseGrabbed()` | 只读，不写系统光标 | 不涉及 |
+
+全仓 grep（`glfwSetInputMode|GLFW_CURSOR|grabOrReleaseMouse|grabMouse|releaseMouse|mouseGrabbed|glfwSetCursorPos|MouseHandler`）：worldbox **没有**任何直接调
+`org.lwjgl.glfw.GLFW.glfwSetInputMode` / `glfwSetCursorPos` / 改
+`MouseHandler.mouseGrabbed` 的点；也没有聚焦守卫之外的隐藏路径。
+
+结论：现版本 3D 视角的「强控」与第一人称同根——旧 aiscaffold 每 tick 抓放指针并摆
+系统光标；worldbox 近景段**每帧**调 `grabMouse()`，让旧实现的摆光标在 3D 视角下
+高频复现，主人因此感觉「进 3D 视角就被强控」。新模型下这条路已被
+`InputConstantsMixin` 按 `cursorModeForState` 压住；为防任何第三方 mod 绕开 vanilla
+单点直调 LWJGL，另在唯一系统出口补兜底（见下）。
+
+**兜底实现（提交 `37578fe`）**：新增 `mixin/GlfwCursorBoundaryMixin.java`，
+`@Mixin(value = org.lwjgl.glfw.GLFW.class, remap = false)`：
+
+- `glfwSetInputMode(JII)V` HEAD：`mode == GLFW_CURSOR` 且 value 非 NORMAL 时，按
+  `MouseFocusRules.cursorModeAtGlfwBoundary(ai, focused, value)` 重判——AI 态或窗口
+  失焦一律改写成 `GLFW_CURSOR_NORMAL` 下发（改写重发而非 cancel：cancel 会让已捕获
+  的错误模式一直留着）；人类 + 聚焦原样透传，正常游玩零变化。焦点用
+  `glfwGetWindowAttrib(window, GLFW_FOCUSED)` 问操作系统，不信陈旧字段（与
+  `abde1e6` 同理由）。重发时 value 已是 NORMAL，不会再进拦截，无递归。
+- `glfwSetCursorPos(JDD)V` HEAD：`shouldBlockSystemCursorMove(ai)` 为真（AI 态）
+  直接 cancel，任何 mod 都拽不动系统光标。
+- `MouseFocusRules` 新增 `cursorModeAtGlfwBoundary`；`MouseFocusRulesTest` 增
+  `glfwBoundarySuppressesCaptureForAi`、`glfwBoundaryKeepsHumanPlayAndCoversUnfocused`
+  2 条；`MixinShadowIntegrityTest` 的 `MIXIN_CLASSES` 登记新 mixin（无 `@Shadow`）；
+  `aiscaffold.mixins.json` client 数组同步注册（现 9 个 mixin 类，jar 内与注册表
+  双向零差集）。
+
+实际读数：**真机未跑**（窗口未派发），以下为本地验证：
+
+- `./gradlew build --console=plain` -> `BUILD SUCCESSFUL`，全仓单测 **68** 条 0 失败
+  （66 + 新 2）；
+- jar **244597 bytes**、**94** 个 class、**9** 个 mixin 类（含新
+  `GlfwCursorBoundaryMixin.class`），已同步 `run/mods/aiscaffold-1.0.0.jar`。
+
 - 本地验证（新规矩允许本地跑单测）：
   - `./gradlew build --console=plain` -> `BUILD SUCCESSFUL in 30s`（含单测）；
   - 全仓单测 **63** 条全过；其中 `MouseFocusRulesTest` **19** 条、0 失败
@@ -532,13 +599,17 @@ EXPECT：切走瞬间系统光标恢复自由、可见；窗口后台期间 mode
   `47850609130` build 48s/selftest 97s 全绿；本地 jar 243305 bytes、CI jar
   243392 bytes，jar 内 8 个 mixin 类与 `aiscaffold.mixins.json` 双向零差集。
   真机门禁仍未跑，等窗口。
+- 23:5x 排查主人「worldbox 3D 视角被强控」观察（只读 `D:/app/小游戏mod`）并推
+  `37578fe`（GLFW 出口兜底）与 `355c06f`（回收误提交的 `logs/` 运行日志）；
+  本地 68 单测全过，jar 244597 bytes。MO-GRAB-1 真机未跑，等窗口。
 
 下一次窗口需要按顺序补：
 
 1. 启动修复 jar 前先把焦点放在别的应用，后台启动客户端并全程采样 OS 光标，
    跑 MO-FOCUS-1；随后建/进世界，进 AI，第一人称；
 2. 用 Alt+Tab 跑 MO-FOCUS-2，再跑 MO-OSCUR 与 MO-FP（主人补报的回归和点进窗口的
-   捕获问题），最后跑 MO4 ~ MO8；
+   捕获问题），接着进 worldbox 沙盘跑 MO-GRAB-1（俯瞰/近景两段都要过），最后跑
+   MO4 ~ MO8；
 3. 每条门禁保留命令输出、OS 光标采样、逻辑光标读数；截图只落盘不读回；
 4. 收工 stop，确认 `visual-1 free`、`mc clients running: 0`；
 5. 更新本报告的门禁勾选、实际读数与 PR 说明。
