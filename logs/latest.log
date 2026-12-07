@@ -1,1 +1,0 @@
-[0712月2026 23:36:11.674] [Test worker/WARN] [AI Scaffold/]: [AI Scaffold] 写 HTTP 活动时间戳失败（之后不再重复告警，服务照常运行）：C:\Users\ADMINI~1\AppData\Local\Temp\junit-10215660136472517662\not-a-dir\aiscaffold-activity.txt — java.nio.file.NoSuchFileException: C:\Users\ADMINI~1\AppData\Local\Temp\junit-10215660136472517662\not-a-dir\aiscaffold-activity.txt.tmp
