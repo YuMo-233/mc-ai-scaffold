@@ -91,3 +91,13 @@ mcgate 的 visual 槽是单机概念，云端 runner 上没有 owner.txt，aisca
 会让 mod 加载直接失败（后续连锁报 `Mod with id c2me_client_uncapvd not found in ModList`，
 那是果不是因，先往前翻第一条 `Mod loading failures have occurred`）。本机调试不走这条
 workflow，窗口槽纪律不变。
+
+## 本机跑同一套脚本的两个坑（Windows / Git Bash）
+
+1. **调 Windows python 必须 `cygpath -w` 转路径**。Git Bash 里脚本位置是 `/c/...` 形式，
+   Windows 版 python 打不开，`frame_nonblack` 会恒返回 0——表现是「每张图都黑带、重拍 3 次
+   仍失败」，重拍机制形同虚设。场景脚本已做处理（有 cygpath 就转，云端没有 cygpath 走原样），
+   自己写新脚本时照这个做。
+2. **本机要显式指 `VB_RUN_LOG`**（例如 `build/visual-client-local.log`）。不指的话脚本去读默认的
+   `build/visual-client.log`，名牌诊断一行都看不到，「等名牌画稳定」会空等满 180 秒才继续。
+   本机客户端 stdout 是 GBK，读中文日志先 `iconv -f GBK -t UTF-8`。
