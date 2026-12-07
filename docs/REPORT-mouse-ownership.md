@@ -8,6 +8,7 @@
 - MO-OSCUR 修复提交：`c9165bd 修正AI光标模式`
 - MO-FOCUS 修复提交：`d276395 焦点归还光标`
 - MO-FOCUS 启动实测补强：`abde1e6 后台焦点实测判据`
+- P0 启动崩溃修复：`1b086ba 修启动崩溃`（删除假 `@Shadow window`，加反射护栏）
 
 ## 结论
 
@@ -33,6 +34,13 @@ MO-OSCUR 后，代码审查确认旧实现有一个真缺陷：AI 态在世界�
 现在直接 `GLFW.glfwGetWindowAttrib(window, GLFW_FOCUSED)` 问操作系统；同时兜住
 `MouseHandler.grabMouse()` 先写 `mouseGrabbed=true`、后台 DISABLED 又被拦成 NORMAL
 的陈旧字段，第一次点回窗口时会先复位再按 vanilla 抓回。
+
+随后又修了一处 P0 启动崩溃（`1b086ba`）：`MouseHandlerMixin` 里多了
+`@Shadow @Final private Window window`，而目标类 `net.minecraft.client.MouseHandler`
+根本没有 `window` 字段（上一版 `356946d` 是用 `Minecraft.getWindow()` 拿的），
+编译期不报错，客户端初始化 mixin 时直接 `InvalidMixinException` 崩。修复删掉假影子
+字段，所有窗口句柄改走 `this.minecraft.getWindow()`；新增 `MixinShadowIntegrityTest`
+用反射把每个 `@Shadow` 字段/方法与目标类真实成员对一遍，以后影子不存在的成员本地就红。
 
 真机门禁 MO4 ~ MO8、MO-FP、MO-OSCUR、MO-FOCUS-1、MO-FOCUS-2 本轮 **未跑**：上一窗口
 可用内存只有 2.35GB，低于协调者定的 2.6GB 启动门槛；MO-FOCUS 窗口尚未派发。下面
@@ -232,13 +240,21 @@ Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
 jar_bytes   = 243126
 class_count = 93（新增 WindowFocusSync、MinecraftFocusMixin 两个类）
 
-run 47842227135（abde1e6 后台焦点实测补强，当前代码）
+run 47842227135（abde1e6 后台焦点实测补强，当时代码）
 Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
 （build 45s、windows-selftest 88s）
 下载 aiscaffold-jar 产物实测：
 jar_bytes   = 243364
 class_count = 93
 CI 日志 `> .* PASSED` 计数 = 63
+
+run 47850609130（1b086ba P0 启动崩溃修复，当前代码）
+Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
+（build 48s、windows-selftest 97s）
+下载 aiscaffold-jar 产物实测：
+jar_bytes   = 243392
+class_count = 93
+CI 日志 `> .* PASSED` 计数 = 66（新增 MixinShadowIntegrityTest 3 条）
 ```
 
 jar 内 `aiscaffold.mixins.json` 的 `client` 数组（`8323ac5` CI 产物实测）：
@@ -277,9 +293,13 @@ run 47838280690（8323ac5 焦点门禁记录后）
 build             pass 56s
 windows-selftest  pass 1m41s
 
-run 47842227135（abde1e6 后台焦点实测补强后，当前代码）
+run 47842227135（abde1e6 后台焦点实测补强后，当时代码）
 build             pass 45s
 windows-selftest  pass 1m28s
+
+run 47850609130（1b086ba P0 启动崩溃修复后，当前代码）
+build             pass 48s
+windows-selftest  pass 1m37s
 ```
 
 ### MO3 无头单测：**PASS（CI）**
@@ -301,6 +321,14 @@ windows-selftest  pass 1m28s
 - 后台实测补强 run `47842227135`（当前代码 `abde1e6`）：CI 日志 `> .* PASSED`
   计数同为 **63** 条全过；`regrabOnlyHumanInWorldWithoutScreen` 增补后台陈旧字段
   （`mouseGrabbed=true` 但系统 NORMAL 必须重抓、字段与系统都已 DISABLED 不重复抓）。
+- P0 启动崩溃修复 run `47850609130`（当前代码 `1b086ba`）：CI 日志
+  `> .* PASSED` 计数 **66** 条全过；新增 `MixinShadowIntegrityTest` 3 条：
+  - `everyShadowMemberExistsInTargetClass`：反射比对每个 `@Shadow` 字段/方法与
+    目标类 `getDeclaredField/getDeclaredMethod`，`@Shadow @Final` 还核对目标 final；
+    临时把假 `window` 影子加回去实测该用例红，报
+    `AssertionFailedError: MouseHandlerMixin 的 @Shadow 字段 window 在 net.minecraft.client.MouseHandler 里不存在（真机会 InvalidMixinException 崩）`；
+  - `uniqueMembersAreNotShadowed`：`@Unique` 成员不能同时标 `@Shadow`；
+  - `mixinClassesMatchRegistry`：mixin 类名单与 `aiscaffold.mixins.json` 双向零差集。
 
 测试覆盖：
 
@@ -499,6 +527,11 @@ EXPECT：切走瞬间系统光标恢复自由、可见；窗口后台期间 mode
   按完整一轮计算的窗口。
 - 22:02 ~ 22:28 推送 `d276395`/`8323ac5`/`b7ce4f5`/`abde1e6`，焦点修复、报告与
   CI 读数均已上分支；MO-FOCUS-1/MO-FOCUS-2 真机仍未跑，等窗口派发。
+- 23:09 修完协调者报的 P0 启动崩溃并推送 `1b086ba`（删除 `MouseHandlerMixin`
+  的假 `@Shadow window`，加 `MixinShadowIntegrityTest` 反射护栏），CI run
+  `47850609130` build 48s/selftest 97s 全绿；本地 jar 243305 bytes、CI jar
+  243392 bytes，jar 内 8 个 mixin 类与 `aiscaffold.mixins.json` 双向零差集。
+  真机门禁仍未跑，等窗口。
 
 下一次窗口需要按顺序补：
 
