@@ -124,8 +124,12 @@ jar 内 `aiscaffold.mixins.json` 的 `client` 数组：
 
 ```text
 gh pr checks 12 --watch --interval 20
-run 47782041716
+run 47782041716（代码与首轮修复后）
 build             pass 56s
+windows-selftest  pass 1m35s
+
+run 47782957493（报告更新提交 90f3e57 后）
+build             pass 51s
 windows-selftest  pass 1m35s
 ```
 
@@ -182,7 +186,7 @@ OS 位置 10 条全程不变。
 - `README.md` 鼠标段改为所有权语义，并修正 `/api/input/move` 的坐标说明为窗口屏幕像素。
 - 本报告：`docs/REPORT-mouse-ownership.md`。
 
-### MO10 收工清场：**阶段 PASS，最终需复查**
+### MO10 收工清场：**本任务客户端已清；当前全局槽由后续任务占用**
 
 协调者更新槽位调度后立即执行：
 
@@ -197,7 +201,17 @@ powershell -NoProfile -File "D:/app/mc-ai-scaffold/bin/mcgate.ps1" status
 -> mc test JVMs running: 0
 ```
 
-没有第二个客户端。待文档提交后再复查 `git status --short`。
+这证明本任务没有留下第二个客户端。16:45 最终复查时，后续队列已经启动别的客户端：
+
+```text
+[visual-1] BUSY holder=visual-spike-nodp pid=1904 remaining=6719s idle=19s client=not-recorded
+mc clients running: 1
+ram free=1.1GB
+```
+
+该 holder 不属于本任务；按协调者新规矩没有停止、回收或触碰它。因此「本任务清场」成立，
+但此刻全局 `visual-1 free / clients 0` 不成立，原因是后续任务正常占用。Git 工作区在
+报告提交前仅有本报告改动，临时探针与日志摘录已删除。
 
 ### MO-FP 第一人称 AI 态：**未跑（等槽）**
 
