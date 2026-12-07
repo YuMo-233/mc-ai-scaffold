@@ -7,6 +7,7 @@
 - 实现提交：`254c9da 鼠标所有权模型`
 - MO-OSCUR 修复提交：`c9165bd 修正AI光标模式`
 - MO-FOCUS 修复提交：`d276395 焦点归还光标`
+- MO-FOCUS 启动实测补强：`abde1e6 后台焦点实测判据`
 
 ## 结论
 
@@ -25,6 +26,13 @@ MO-OSCUR 后，代码审查确认旧实现有一个真缺陷：AI 态在世界�
 `d276395` 把光标模式判据改成「窗口聚焦 + HUMAN + 在世界里 + 无 Screen」唯一放行捕获，
 其余全部 NORMAL，并在 `Minecraft.setWindowActive` TAIL 接上焦点同步：失焦立刻释放
 指针并强制 NORMAL（不摆系统光标），重新聚焦时按当前状态重新决定。
+
+随后复核启动链路又补了一刀（`abde1e6`）：vanilla 的 `Minecraft` 构造函数一开始
+无条件 `setWindowActive(true)`，后台首次启动时内部标志可能还没来得及收到 GLFW 的
+失焦回调，所以不能拿 `Minecraft.isWindowActive()` 当判据。`InputConstantsMixin`
+现在直接 `GLFW.glfwGetWindowAttrib(window, GLFW_FOCUSED)` 问操作系统；同时兜住
+`MouseHandler.grabMouse()` 先写 `mouseGrabbed=true`、后台 DISABLED 又被拦成 NORMAL
+的陈旧字段，第一次点回窗口时会先复位再按 vanilla 抓回。
 
 真机门禁 MO4 ~ MO8、MO-FP、MO-OSCUR、MO-FOCUS-1、MO-FOCUS-2 本轮 **未跑**：上一窗口
 可用内存只有 2.35GB，低于协调者定的 2.6GB 启动门槛；MO-FOCUS 窗口尚未派发。下面
@@ -223,6 +231,14 @@ Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
 下载 aiscaffold-jar 产物实测：
 jar_bytes   = 243126
 class_count = 93（新增 WindowFocusSync、MinecraftFocusMixin 两个类）
+
+run 47842227135（abde1e6 后台焦点实测补强，当前代码）
+Unit tests / Datagen / Build jar -> 三步 conclusion 均为 success
+（build 45s、windows-selftest 88s）
+下载 aiscaffold-jar 产物实测：
+jar_bytes   = 243364
+class_count = 93
+CI 日志 `> .* PASSED` 计数 = 63
 ```
 
 jar 内 `aiscaffold.mixins.json` 的 `client` 数组（`8323ac5` CI 产物实测）：
@@ -260,6 +276,10 @@ windows-selftest  pass 1m43s
 run 47838280690（8323ac5 焦点门禁记录后）
 build             pass 56s
 windows-selftest  pass 1m41s
+
+run 47842227135（abde1e6 后台焦点实测补强后，当前代码）
+build             pass 45s
+windows-selftest  pass 1m28s
 ```
 
 ### MO3 无头单测：**PASS（CI）**
@@ -278,6 +298,9 @@ windows-selftest  pass 1m41s
   `MouseFocusRulesTest` 19 条（新增 `onlyFocusedHumanInWorldWithoutScreenMayCapture`、
   `cursorModeFollowsFocusAndOwnership`、`regrabOnlyHumanInWorldWithoutScreen`，
   覆盖「唯一放行捕获组合」、按焦点/所有权重判模式、聚焦重抓仅限 HUMAN 世界无界面）。
+- 后台实测补强 run `47842227135`（当前代码 `abde1e6`）：CI 日志 `> .* PASSED`
+  计数同为 **63** 条全过；`regrabOnlyHumanInWorldWithoutScreen` 增补后台陈旧字段
+  （`mouseGrabbed=true` 但系统 NORMAL 必须重抓、字段与系统都已 DISABLED 不重复抓）。
 
 测试覆盖：
 
@@ -418,6 +441,15 @@ EXPECT：系统光标全程不消失、不被锁进 MC 窗口、不被拽到 MC 
   - 新增 `WindowFocusSync`：失焦时若指针被抓立刻 `releaseMouse()` 并强制 NORMAL
     （release 内部的 `grabOrReleaseMouse` 因失焦被拦，不会把系统光标拽回中心）；
     重新聚焦只有 HUMAN 世界无界面才按 vanilla `grabMouse()` 抓回。
+- 启动实测补强（提交 `abde1e6`）：
+  - 新证据：`net/minecraft/client/Minecraft.java:474` 构造函数无条件
+    `this.setWindowActive(true)`，所以内部标志在后台首次启动时可能是陈旧 true；
+  - `InputConstantsMixin` 的焦点判据改成
+    `GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_FOCUSED) == GLFW.GLFW_TRUE`，
+    不再依赖 `Minecraft.isWindowActive()`；
+  - `shouldRegrabOnFocusGained` 增加 `mouseGrabbed`/`actualMode` 两参，
+    `WindowFocusSync` 聚焦时用 `GLFW.glfwGetInputMode` 读真实模式：字段说抓着、
+    系统其实 NORMAL 时先 `releaseMouse()` 复位，再按 vanilla `grabMouse()` 抓回。
 
 ### MO-FOCUS-2 失焦即放：**未跑（窗口未派发）；行为由焦点同步实现**
 
@@ -442,6 +474,9 @@ EXPECT：切走瞬间系统光标恢复自由、可见；窗口后台期间 mode
     `mixin/MinecraftFocusMixin.class` 1139 bytes、
     `client/MouseFocusRules.class` 3518 bytes、
     `mixin/InputConstantsMixin.class` 2068 bytes。
+  - `abde1e6` 启动实测补强后再次 `./gradlew build --console=plain` ->
+    `BUILD SUCCESSFUL in 16s`；63 条单测仍全过；jar 更新为 **243277 bytes** 并同步
+    `run/mods/aiscaffold-1.0.0.jar`。
 - 全仓排查（`glfwSetInputMode|grabOrReleaseMouse|grabMouse\(|releaseMouse\(`）：
   - 光标模式写入只剩 `InputConstantsMixin` 与 `WindowFocusSync` 两处，均走
     `MouseFocusRules` 判定；
@@ -462,11 +497,15 @@ EXPECT：切走瞬间系统光标恢复自由、可见；窗口后台期间 mode
   gate 配置与 vanilla 源码抽取目录，`git status --short` 为空。
 - 20:58 窗口到点，槽按协调者安排交给画面图标线；本任务保持 ready，等下一个
   按完整一轮计算的窗口。
+- 22:02 ~ 22:28 推送 `d276395`/`8323ac5`/`b7ce4f5`/`abde1e6`，焦点修复、报告与
+  CI 读数均已上分支；MO-FOCUS-1/MO-FOCUS-2 真机仍未跑，等窗口派发。
 
 下一次窗口需要按顺序补：
 
-1. 启动修复 jar，建/进世界，进 AI，第一人称；
-2. 先跑 MO-OSCUR 与 MO-FP（主人补报的回归和点进窗口的捕获问题），再跑 MO4 ~ MO8；
+1. 启动修复 jar 前先把焦点放在别的应用，后台启动客户端并全程采样 OS 光标，
+   跑 MO-FOCUS-1；随后建/进世界，进 AI，第一人称；
+2. 用 Alt+Tab 跑 MO-FOCUS-2，再跑 MO-OSCUR 与 MO-FP（主人补报的回归和点进窗口的
+   捕获问题），最后跑 MO4 ~ MO8；
 3. 每条门禁保留命令输出、OS 光标采样、逻辑光标读数；截图只落盘不读回；
 4. 收工 stop，确认 `visual-1 free`、`mc clients running: 0`；
 5. 更新本报告的门禁勾选、实际读数与 PR 说明。
