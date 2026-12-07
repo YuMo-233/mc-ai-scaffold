@@ -117,6 +117,9 @@ workflow，窗口槽纪律不变。
   `/api/input/cursor`、`/api/input/move` 那套是**窗口物理像素**，两套别混。
 - **按钮包围盒必须来自 `/api/screen/ui` 的 UI 树，不许从截图上量**。截图在软件渲染下不可信，
   UI 树给的是布局坐标，与渲染后端无关。
+- **例外：AUI 自绘 HTML 不在原版 GUI 树里**，`/api/screen/ui` 取不到。这种情况让游戏侧探针直接给
+  DOM 包围盒（worldbox 用 `/worldbox view place info` 打 `确定rect=(x,y,w,h)`），坐标同样是 GUI 缩放坐标，
+  与渲染后端无关；兜底纯文字界面也要给矩形，两条路径都要测。
 
 ```bash
 # 1) 拿 UI 树，找到目标按钮的 x/y/width/height（GUI 缩放坐标）
