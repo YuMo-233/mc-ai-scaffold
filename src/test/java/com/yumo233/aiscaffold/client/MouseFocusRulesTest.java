@@ -95,7 +95,7 @@ class MouseFocusRulesTest {
     }
 
     @Test
-    @DisplayName("非有限逻辑坐标退回当前值；窗口没尺寸时同步到 0")
+    @DisplayName("非有限逻辑坐标退回当前值；窗口单边没尺寸时只归零该边")
     void handlesNonFiniteAndZeroSizedWindow() {
         assertArrayEquals(new double[]{640.0, 360.0},
                 MouseFocusRules.syncedPosition(true, true, Double.NaN, 240.0, 640.0, 360.0, 1280, 720),
@@ -104,8 +104,14 @@ class MouseFocusRulesTest {
                 MouseFocusRules.syncedPosition(true, true, 300.0, Double.POSITIVE_INFINITY,
                         640.0, 360.0, 1280, 720),
                 EPSILON);
-        assertArrayEquals(new double[]{0.0, 0.0},
+        assertArrayEquals(new double[]{0.0, 240.0},
                 MouseFocusRules.syncedPosition(true, true, 300.0, 240.0, 640.0, 360.0, 0, 720),
+                EPSILON);
+        assertArrayEquals(new double[]{300.0, 0.0},
+                MouseFocusRules.syncedPosition(true, true, 300.0, 240.0, 640.0, 360.0, 1280, 0),
+                EPSILON);
+        assertArrayEquals(new double[]{0.0, 0.0},
+                MouseFocusRules.syncedPosition(true, true, 300.0, 240.0, 640.0, 360.0, 0, 0),
                 EPSILON);
     }
 
