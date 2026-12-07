@@ -18,14 +18,16 @@ echo "== 安装系统包 =="
 # 包列表按 MC 大版本分支（VB_MC_MAJOR，默认 1.21）。换大版本时先在这里加一行，
 # 别让「跑起来了但缺库」这种问题在场景里才炸出来。
 MC_MAJOR="${VB_MC_MAJOR:-1.21}"
+# fonts-noto-cjk：AUI 这类界面层自己排 HTML、走系统字体栈，runner 上没 CJK 字体时中文全是方块
+# （原版 MC 自己画的字走内置 unicode 页，不受影响）。这是所有用 AUI 的模组共用的能力，放通用层。
 case "$MC_MAJOR" in
   1.21*|1.22*)
-    # 1.21/1.22 都是 LWJGL 3.3.3 + GLFW：Xvfb、GLX 客户端库、llvmpipe DRI、OpenAL
-    MC_PKGS=(xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libopenal1)
+    # 1.21/1.22 都是 LWJGL 3.3.3 + GLFW：Xvfb、GLX 客户端库、llvmpipe DRI、OpenAL，外加 CJK 字体
+    MC_PKGS=(xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libopenal1 fonts-noto-cjk)
     ;;
   *)
     echo "【注意】没为 MC ${MC_MAJOR} 钉过系统包列表，按 1.21 那套试跑；跑不起来先补这里" >&2
-    MC_PKGS=(xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libopenal1)
+    MC_PKGS=(xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libopenal1 fonts-noto-cjk)
     ;;
 esac
 NEED_PKGS=()
@@ -42,6 +44,13 @@ if [ ${#NEED_PKGS[@]} -gt 0 ]; then
   sudo apt-get install -y --no-install-recommends "${NEED_PKGS[@]}"
 else
   echo "系统包齐全，跳过 apt"
+fi
+# 自证：字体包装上了不等于 fontconfig 认得中文。这里打一行「系统可见的 CJK 字体数」，
+# 面板里中文变方块时先看这行是不是 0（0 = 字体包没装或没被 fontconfig 扫到）。
+if command -v fc-list >/dev/null; then
+  CJK_FONTS=$(fc-list :lang=zh family 2>/dev/null | wc -l)
+  echo "fontconfig 可见 CJK 字体条目：${CJK_FONTS}（0 = 中文会渲染成方块）"
+  fc-match -s 'sans-serif:lang=zh-cn' 2>/dev/null | head -1 | sed 's/^/中文字体匹配：/'
 fi
 
 echo "== 软件渲染环境变量 =="
