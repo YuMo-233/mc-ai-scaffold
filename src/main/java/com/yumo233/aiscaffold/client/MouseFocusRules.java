@@ -79,9 +79,15 @@ public final class MouseFocusRules {
      *
      * <p>只有人类态 + 在世界里 + 没开界面才抓（vanilla 的正常游戏体验）；
      * AI 态永远不抓（系统光标归人类），开着界面也不抓。
+     *
+     * <p>{@code mouseGrabbed} 与 {@code actualMode} 一起看，是为了兜住后台启动的
+     * 陈旧状态：vanilla 的 {@code MouseHandler.grabMouse()} 先把 mouseGrabbed 写成
+     * true 再调 grabOrReleaseMouse，而后台那次 DISABLED 已被闸门拦成 NORMAL；
+     * 等用户第一次点回窗口时，字段说「抓着」、系统其实没抓，必须重新走一遍抓回。
      */
-    public static boolean shouldRegrabOnFocusGained(boolean ai, boolean inWorld, boolean noScreen) {
-        return !ai && inWorld && noScreen;
+    public static boolean shouldRegrabOnFocusGained(boolean ai, boolean inWorld, boolean noScreen,
+                                                    boolean mouseGrabbed, int actualMode) {
+        return !ai && inWorld && noScreen && (!mouseGrabbed || actualMode != GLFW_CURSOR_DISABLED);
     }
 
     /**

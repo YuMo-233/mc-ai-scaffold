@@ -74,10 +74,22 @@ public final class WindowFocusSync {
             forceNormalCursorMode(mc);
             return;
         }
-        if (!mc.mouseHandler.isMouseGrabbed()) {
-            LOGGER.info("窗口重新聚焦：HUMAN 世界内无界面，按 vanilla 抓回指针");
-            mc.mouseHandler.grabMouse();
+        long handle = mc.getWindow() == null ? 0L : mc.getWindow().getWindow();
+        int actualMode = handle == 0L
+                ? MouseFocusRules.GLFW_CURSOR_NORMAL
+                : GLFW.glfwGetInputMode(handle, GLFW.GLFW_CURSOR);
+        boolean grabbed = mc.mouseHandler.isMouseGrabbed();
+        if (!MouseFocusRules.shouldRegrabOnFocusGained(ai, inWorld, noScreen, grabbed, actualMode)) {
+            return;
         }
+        if (grabbed) {
+            // 后台启动的陈旧字段：mouseGrabbed=true 但系统其实 NORMAL。
+            // 先走 vanilla release 把字段复位，再抓回；此处窗口已聚焦，
+            // HUMAN 世界无界面，release/grab 的中心摆位就是 vanilla 行为。
+            mc.mouseHandler.releaseMouse();
+        }
+        LOGGER.info("窗口重新聚焦：HUMAN 世界内无界面，按 vanilla 抓回指针");
+        mc.mouseHandler.grabMouse();
     }
 
     /**

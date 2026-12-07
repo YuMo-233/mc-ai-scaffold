@@ -188,15 +188,22 @@ class MouseFocusRulesTest {
     }
 
     @Test
-    @DisplayName("重新聚焦只给「人类 + 世界里 + 无界面」抓回")
+    @DisplayName("重新聚焦只给「人类 + 世界里 + 无界面」抓回，并修复后台陈旧字段")
     void regrabOnlyHumanInWorldWithoutScreen() {
-        assertTrue(MouseFocusRules.shouldRegrabOnFocusGained(false, true, true));
+        int normal = MouseFocusRules.GLFW_CURSOR_NORMAL;
+        int disabled = MouseFocusRules.GLFW_CURSOR_DISABLED;
 
-        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(true, true, true),
+        assertTrue(MouseFocusRules.shouldRegrabOnFocusGained(false, true, true, false, normal));
+        assertTrue(MouseFocusRules.shouldRegrabOnFocusGained(false, true, true, true, normal),
+                "后台启动陈旧字段：mouseGrabbed=true 但系统其实 NORMAL，必须重抓");
+        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(false, true, true, true, disabled),
+                "字段与系统都已在抓取：不重复抓");
+
+        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(true, true, true, false, normal),
                 "AI 态重新聚焦不抓系统光标");
-        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(false, false, true),
+        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(false, false, true, false, normal),
                 "主菜单重新聚焦不抓");
-        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(false, true, false),
+        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(false, true, false, false, normal),
                 "界面打开中重新聚焦不抓");
     }
 

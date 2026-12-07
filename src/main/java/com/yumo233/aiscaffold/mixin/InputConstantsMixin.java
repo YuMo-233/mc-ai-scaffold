@@ -37,7 +37,11 @@ public class InputConstantsMixin {
                                                         CallbackInfo ci) {
         Minecraft mc = Minecraft.getInstance();
         boolean ai = AiControl.isAi();
-        boolean focused = mc != null && mc.isWindowActive();
+        // 不能只信 Minecraft.isWindowActive()：构造函数一开始无条件写 true，
+        // 后台首次启动时这个标志可能还没来得及收到 GLFW 的失焦回调。
+        // 以操作系统对这个窗口句柄的实时焦点为准，才挡得住后台启动抓取。
+        boolean focused = mc != null && window != 0L
+                && GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_FOCUSED) == GLFW.GLFW_TRUE;
         boolean inWorld = mc != null && mc.level != null;
         boolean noScreen = mc != null && mc.screen == null && mc.getOverlay() == null;
         int mode = MouseFocusRules.cursorModeForState(ai, focused, inWorld, noScreen, cursorValue);
