@@ -556,7 +556,15 @@ EXPECT：无论 worldbox 每帧调 `grabMouse()`（近景段 `grabMouseForNear`�
 - `./gradlew build --console=plain` -> `BUILD SUCCESSFUL`，全仓单测 **68** 条 0 失败
   （66 + 新 2）；
 - jar **244597 bytes**、**94** 个 class、**9** 个 mixin 类（含新
-  `GlfwCursorBoundaryMixin.class`），已同步 `run/mods/aiscaffold-1.0.0.jar`。
+  `GlfwCursorBoundaryMixin.class`），已同步 `run/mods/aiscaffold-1.0.0.jar`；
+- 注入目标签名核对：对依赖里的 `lwjgl-glfw-3.3.3.jar` 跑
+  `javap org.lwjgl.glfw.GLFW`，实测
+  `public static void glfwSetInputMode(long,int,int)`、
+  `public static void glfwSetCursorPos(long,double,double)`、
+  `public static int glfwGetWindowAttrib(long,int)` 均存在，与新 mixin 的
+  `glfwSetInputMode(JII)V` / `glfwSetCursorPos(JDD)V` 注入签名一致；
+- CI run `47857404445`（`a6b0883` 报告提交，代码为 `37578fe`）：`build` success
+  （45s）、`windows-selftest` success（1m22s）。
 
 - 本地验证（新规矩允许本地跑单测）：
   - `./gradlew build --console=plain` -> `BUILD SUCCESSFUL in 30s`（含单测）；
