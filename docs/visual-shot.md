@@ -101,3 +101,36 @@ workflow，窗口槽纪律不变。
 2. **本机要显式指 `VB_RUN_LOG`**（例如 `build/visual-client-local.log`）。不指的话脚本去读默认的
    `build/visual-client.log`，名牌诊断一行都看不到，「等名牌画稳定」会空等满 180 秒才继续。
    本机客户端 stdout 是 GBK，读中文日志先 `iconv -f GBK -t UTF-8`。
+
+## 哪类验收能上云：三档口径
+
+| 档位 | 例子 | 去哪跑 | 判据 |
+|---|---|---|---|
+| **UI 观感** | 居中、配色、字体、好不好看 | **只能本机** | 人眼。软件渲染下 AUI 面板会画成暗块，像素没有参考价值 |
+| **UI 交互逻辑** | 点不点得中、点了游戏状态变没变 | **可以上云** | `/api/input/tap`、`/api/input/key` 发输入，`/api/screen/ui` 拿 UI 树取包围盒，**断言读游戏状态**（如城数 +1），不读像素 |
+| **世界内画面** | 名牌、地形、精灵、血迹火焰 | **云端主力** | 像素级（透视 01/05/06）或结构判据（正交/贴地） |
+
+### 交互逻辑上云怎么写（坐标系别搞错）
+
+- 窗口固定 **854×480**，`guiScale` 自动时是 **2**，所以 `/api/input/tap` 的坐标系是 **427×240**
+  （GUI 缩放后坐标；`/api/screen/state` 的 `screen.width/height/scale` 可以查到当前值）。
+  `/api/input/cursor`、`/api/input/move` 那套是**窗口物理像素**，两套别混。
+- **按钮包围盒必须来自 `/api/screen/ui` 的 UI 树，不许从截图上量**。截图在软件渲染下不可信，
+  UI 树给的是布局坐标，与渲染后端无关。
+
+```bash
+# 1) 拿 UI 树，找到目标按钮的 x/y/width/height（GUI 缩放坐标）
+vb_get /api/screen/ui > "$VB_OUT_DIR/ui-before.json"
+# 2) 点包围盒中心（示例：按钮 x=170 y=200 w=88 h=20 → 中心 214,210）
+vb_post /api/input/tap '{"x":214,"y":210}'
+# 3) 断言读游戏状态，不读像素：比如建城指令后城数 +1
+vb_call mc.runCommand '{"command":"/worldbox city count"}'
+```
+
+### 对照图必须同机位、同一世界时间（硬要求）
+
+- 开/关两组对照图必须**同机位、同一世界时间**。世界时间在走时，同状态两两差分能到 **9~18%**，
+  比信号本身大 5 倍，任何阈值判据都会失效。
+- 进沙盘后逐维度冻住：`/execute in worldbox:sandbox run gamerule doDaylightCycle false`、
+  `doWeatherCycle false`、`time set 6000`、`weather clear`；`sim tick` 之后要重设一次（模拟会推时间）。
+- 拍对照图之间**不动相机**；要换机位就重拍整组。
