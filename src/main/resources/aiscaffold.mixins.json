@@ -7,6 +7,8 @@
   "client": [
     "MouseHandlerMixin",
     "InputConstantsMixin",
+    "GlfwCursorBoundaryMixin",
+    "MinecraftFocusMixin",
     "AbstractContainerScreenMixin",
     "GuiGraphicsTooltipMixin",
     "BackupConfirmScreenMixin",
