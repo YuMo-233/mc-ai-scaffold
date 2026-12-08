@@ -15,6 +15,8 @@
 
 - **门禁与准入门槛**：`GATES.md`，跑之前看最近条目，别自己发明通过标准。
 - **云端拍图（visual-shot）**：`docs/visual-shot.md`（输入表、场景脚本可用的 `vb_*` 函数、拿产物、新项目接入）。
+- **新仓库接入先设产物保留期**：Actions 产物与日志默认保留期先设 7 天，命令与语义见
+  `docs/visual-shot.md`「新仓库接入：先把产物保留期设成 7 天」。
 - **调试手册**：`docs/debug_md/`；`docs/reports/` 一份任务一份报告。
 - **槽位脚本**：`bin/mcgate.cmd`（acquire / status / renew / release）；自检 `bin/mcgate-selftest.ps1`。
 
