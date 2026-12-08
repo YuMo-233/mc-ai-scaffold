@@ -102,8 +102,10 @@ env:
   VB_MC_MAJOR: ${{ inputs.mc_major }}
   VB_WORLD_SEED: ${{ inputs.seed }}
   VB_RUN_LOG: ${{ github.workspace }}/ci-visual-out/${{ inputs.scene }}/client.log
-  # 缓存 key 必须含「调用方仓库 + 场景名」，否则 worldbox 与 yumoai 会互相污染，
-  # 跑出「本地明明过了」的假红。GRADLE_USER_HOME 落在工作区里，由 actions/cache 按这个 key 存。
+  # 缓存 key 必须含「调用方仓库」，否则 worldbox 与 yumoai 会互相污染，跑出「本地明明过了」的假红。
+  # 不含场景名：同一仓库的不同场景共用一套依赖与构建产物（gradle 自己按输入 hash 判 up-to-date），
+  # 带上场景名只会让每个新场景都吃一次冷启动（实测冷 56 秒 / 热 23 秒）。
+  # GRADLE_USER_HOME 落在工作区里，由 actions/cache 按这个 key 存。
   GRADLE_USER_HOME: ${{ github.workspace }}/.gradle-ci
   # 云端没有 mcgate（本机窗口槽是单机概念），aiscaffold 的 GateGuard 会因为没有
   # owner.txt 在 FMLClientSetupEvent 里直接让 mod 加载失败，之后连锁报
@@ -147,14 +149,14 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Gradle 缓存（key 含调用方仓库 + 场景）
+      - name: Gradle 缓存（key 含调用方仓库）
         if: inputs.cold != true
         uses: actions/cache@v4
         with:
           path: ${{ env.GRADLE_USER_HOME }}
-          key: gradle-${{ runner.os }}-${{ github.repository }}-${{ inputs.scene }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle.properties') }}
+          key: gradle-${{ runner.os }}-${{ github.repository }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle.properties') }}
           restore-keys: |
-            gradle-${{ runner.os }}-${{ github.repository }}-${{ inputs.scene }}-
+            gradle-${{ runner.os }}-${{ github.repository }}-
 
       - name: 修复 gradlew 并去掉本机专用 java.home（两个仓库都要）
         run: |
@@ -163,6 +165,17 @@ jobs:
           sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
           chmod +x ci-visual/gradlew
           sed -i '/^org\.gradle\.java\.home=/d' ci-visual/gradle.properties
+
+      # 系统包（xvfb/mesa/openal/CJK 字体）的 deb 缓存：runner 每轮都是新机器，
+      # 只有 actions/cache 能把上轮下好的 .deb 带过来。fonts-noto-cjk 一个包 61.2 MB，
+      # 曾把「准备软件渲染环境」整步拖到 19 分 56 秒（64.8 kB/s）。
+      # key 用工具层脚本的 hash：包列表一改 key 就变，不会拿旧 deb 套新包。
+      # 路径是 ci-visual/ 下的脚手架副本（本 workflow 在调用方工作区里跑，根目录是调用方仓库）。
+      - name: 系统包 deb 缓存
+        uses: actions/cache@v4
+        with:
+          path: ~/.visual-deb-cache
+          key: visual-deb-${{ runner.os }}-${{ hashFiles('ci-visual/.github/visual/headless.sh') }}
 
       - name: 准备软件渲染环境（Xvfb + llvmpipe）
         run: bash "$VB_LIB_DIR/headless.sh"
