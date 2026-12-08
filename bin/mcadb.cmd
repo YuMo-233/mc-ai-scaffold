@@ -72,9 +72,10 @@ function Show-Help {
         '  -h, --help          显示本帮助',
         '',
         '说明:',
-        '  - 用 --sync-jar 可以把 jar 对齐到指定路径；不带这个开关时 launch 不会覆盖已有 jar，',
-        '    但新工区 run/mods 缺 jar 会自动补齐一次（打一行 auto-sync），jar 落后只打一行',
-        '    warn、不动手。批量分发用 bin/sync-mod-jar.ps1，规则见 docs/mod-jar-distribution.md。',
+        '  - 用 --sync-jar 可以把 jar 对齐到指定路径；不带这个开关时 launch 会自己跟版：新工区',
+        '    run/mods 缺 jar 自动补齐一次，jar 落后自动覆盖成权威 jar（都打一行 auto-sync）；',
+        '    run/mods/aiscaffold-1.0.0.jar.keep 存在则跳过覆盖（打一行 keep）。批量分发用',
+        '    bin/sync-mod-jar.ps1，规则见 docs/mod-jar-distribution.md。',
         '',
         '退出码: 0 成功 / 1 参数错误 / 2 连不上 / 3 服务端 ok:false',
         '',
@@ -226,21 +227,23 @@ function Show-LaunchHelp {
         '等到 /api/health 返回 "ok":true -> 把真实客户端 PID 写进槽 -> 打印',
         '{"ok":true,"already":false,"serial":"...","port":...,"pid":...}，客户端继续在后台跑。',
         '',
-        '不带 --sync-jar 时（默认行为，都在拿槽之前，只读不写已有 jar）：',
+        '不带 --sync-jar 时（默认行为，都在拿槽之前，只复制、绝不 rebuild）：',
         '  - 新工区 run/mods 里还没有 jar、而权威 jar（和 sync-mod-jar.ps1 同仓库的 build/libs/',
         '    aiscaffold-1.0.0.jar）存在：自动对齐一次，打印',
         '    auto-sync: 新工区 run/mods 缺 jar，已对齐到 <md5>；补不上就退 1，',
         '    不起一个没加载 mod 的客户端。权威 jar 不存在就退回改动前的行为：照常启动、什么都不做。',
-        '  - jar 已存在但 md5 和权威 jar 不同：只打一行',
-        '    warn: 本工区 run/mods 的 jar md5=<x>，权威 jar 是 <y>（main <sha>）；要对齐就加 --sync-jar',
-        '    绝不自动覆盖（有人可能是故意锁旧版）。想对齐就显式加 --sync-jar。',
-        '  - 两条都不满足：一个字都不打；也不记录「上次用的是哪个 jar」。',
+        '  - jar 已存在但 md5 和权威 jar 不同：默认直接覆盖成权威 jar，打印',
+        '    auto-sync: 本工区 jar md5=<旧> 与权威 jar md5=<新> 不同，已覆盖；覆盖失败就退 1，',
+        '    不起客户端。',
+        '  - 想故意锁旧版：在 run/mods 放一个空文件 aiscaffold-1.0.0.jar.keep，launch 只打一行',
+        '    keep: ...，跳过自动覆盖（删掉它就会自动跟版）。',
+        '  - 已是最新：一个字都不打；也不记录「上次用的是哪个 jar」。',
         '  判断「我这台是不是最新」只能比 md5（见 docs/mod-jar-distribution.md）。',
         '',
         '默认就是「有别的客户端就拒绝」：扫描所有 java 进程，只要有一个开着窗口的 Minecraft',
         '客户端且不是本项目的，直接退出 6，不拿槽也不起客户端。',
         '',
-        '退出码: 0 成功 / 1 参数错误或找不到项目（含 --sync-jar 失败、新工区自动补 jar 失败） / 4 窗口槽被占 / 5 客户端没就绪 /',
+        '退出码: 0 成功 / 1 参数错误或找不到项目（含 --sync-jar 失败、自动补/覆盖 jar 失败） / 4 窗口槽被占 / 5 客户端没就绪 /',
         '        6 已有别的客户端在跑，或 --no-gate 校验不通过',
         '启动记录: <project>/run/.mcadb-launch.json（stop 据此精确 PID 收尾）'
     )
@@ -595,24 +598,13 @@ function Resolve-AuthoritativeJar([string]$SyncScript) {
     return $null
 }
 
-function Get-RefSha([string]$RepoRoot) {
-    # 只给 warn 行做注脚，取不到就返回 $null、整行照打；git 不在 PATH 也不许拦住 launch。
-    foreach ($ref in @('main', 'HEAD')) {
-        try {
-            $out = & git -C $RepoRoot rev-parse --short $ref 2>$null
-            $sha = ''
-            foreach ($o in @($out)) { if ($null -ne $o) { $sha = ([string]$o).Trim() } }
-            if ($sha -match '^[0-9a-f]{4,40}$') { return @{ Sha = $sha; Ref = $ref } }
-        } catch { }
-    }
-    return $null
-}
-
 function Invoke-JarFreshnessCheck([string]$ProjectDir, [string]$SyncScript) {
-    # 不带 --sync-jar 时的两条「提示」，都不改你现在「不覆盖已有 jar」的语义：
+    # 不带 --sync-jar 时的自动对齐（都在拿窗口槽之前，只复制、绝不 rebuild）：
     #   1) run/mods 里 jar 不存在（新工区第一次起客户端）+ 权威 jar 存在 → 自动对齐一次；
     #      补不上就退 1：宁可报错，也不起一个没加载 mod 的客户端。
-    #   2) jar 存在但 md5 和权威 jar 不同 → 只 warn，绝不覆盖（有人可能是故意锁旧版）。
+    #   2) jar 存在但 md5 和权威 jar 不同：
+    #      - run/mods/<jar>.keep 存在 → 故意锁旧版，只打一行 keep，绝不动 jar；
+    #      - 没有 .keep → 直接覆盖成权威 jar，打一行 auto-sync；覆盖失败同样退 1。
     # 找不到 sync 脚本或权威 jar，就整段跳过（保持改动前的行为：照常启动，什么都不做）。
     if (-not $SyncScript) { return }
     $jarPath = Resolve-AuthoritativeJar $SyncScript
@@ -628,11 +620,12 @@ function Invoke-JarFreshnessCheck([string]$ProjectDir, [string]$SyncScript) {
     }
     $haveMd5 = Get-Md5OfFile $target
     if ($haveMd5 -and $haveMd5 -ne $wantMd5) {
-        $note = ''
-        $repoRoot = Split-Path -Parent (Split-Path -Parent $SyncScript)
-        $r = Get-RefSha $repoRoot
-        if ($r) { $note = "（$($r.Ref) $($r.Sha)）" }
-        [Console]::Out.WriteLine("warn: 本工区 run/mods 的 jar md5=$haveMd5，权威 jar 是 $wantMd5$note；要对齐就加 --sync-jar")
+        if ([IO.File]::Exists($target + '.keep')) {
+            [Console]::Out.WriteLine("keep: run/mods/$($script:ModJarName).keep 存在，跳过自动覆盖（删掉它就会自动跟版）")
+            return
+        }
+        Invoke-SyncModJar $ProjectDir $jarPath
+        [Console]::Out.WriteLine("auto-sync: 本工区 jar md5=$haveMd5 与权威 jar md5=$wantMd5 不同，已覆盖")
     }
 }
 
@@ -890,8 +883,8 @@ function Invoke-Launch([string[]]$Arguments) {
     if (-not [string]::IsNullOrWhiteSpace([string]$opt.SyncJar)) {
         Invoke-SyncModJar $project ([string]$opt.SyncJar)
     } elseif ($syncScript) {
-        # 不带 --sync-jar：不覆盖已有 jar（可能有人故意锁旧版），只做两条提示——
-        # 新工区缺 jar 自动补齐一次；jar 落后只 warn 不动手。见 Invoke-JarFreshnessCheck。
+        # 不带 --sync-jar：工区自己跟版——缺 jar 自动补齐一次，落后且没有 .keep 就自动覆盖，
+        # 有 .keep 才跳过。见 Invoke-JarFreshnessCheck。
         Invoke-JarFreshnessCheck $project $syncScript
     }
 
