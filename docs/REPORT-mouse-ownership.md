@@ -100,6 +100,10 @@ restored   cursor=900,250 yaw=0.0 pitch=0.0 grabbed=false mouse=296.0,6.5
 游戏内唯一权威，系统光标零触碰，真人鼠标在回调入口整体断流，接管按钮改用真人位置旁路。
 模型与备选方案见 `docs/adr/0001-mouse-ownership.md`，术语见 `CONTEXT.md`。
 
+GLFW 边界兜底层（`GlfwCursorBoundaryMixin`）已从实现与 `aiscaffold.mixins.json` 中移除，
+不保留对应门禁：GLFW 类在 mixin 服务启动前已由 fmlearlywindow 加载，无法被混入。AI 态的
+捕获拦截由 `InputConstantsMixin` 与焦点规则保证，第三方直调 LWJGL 的路径不在覆盖范围内。
+
 - [ ] MO1: 完整构建产物与 mixin 同步
   - CHECK: `./gradlew build`（本地出 jar 可加 `-x test`，单测走 CI），再 `unzip -l build/libs/aiscaffold-1.0.0.jar | grep -E 'MouseHandlerMixin|InputConstantsMixin|aiscaffold.mixins.json'`，并打印 jar 里的 `aiscaffold.mixins.json`
   - EXPECT: `BUILD SUCCESSFUL`；jar 含 `MouseHandlerMixin.class`、`InputConstantsMixin.class`；json 的 `client` 数组同时包含两项
