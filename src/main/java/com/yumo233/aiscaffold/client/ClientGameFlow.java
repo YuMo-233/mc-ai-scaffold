@@ -26,6 +26,10 @@ import java.util.Map;
  * <p>
  * 优先走游戏内部 API（{@link WorldOpenFlows#openWorld} / {@link WorldOpenFlows#createFreshLevel}），
  * 这样不需要点 UI、不受窗口焦点影响。轮询 {@code Minecraft#level} 判完成，每 100ms 一次。
+ * <p>
+ * 「进世界完成」的判据是 {@link InputReadiness#inputReady}：level 与 player 到位，
+ * **且过渡加载界面（{@code ReceivingLevelScreen} 等）已经退场**。界面没退场时回 ok 就是假绿——
+ * 调用方以为能按键了，实际那一刻的键进不了 KeyMapping（Item 149）。
  */
 public final class ClientGameFlow {
 
@@ -34,6 +38,12 @@ public final class ClientGameFlow {
     private static final long LEAVE_TIMEOUT_MS = 60_000L;
     private static final long POLL_MS = 100L;
     private static final int MAX_STEP_RETRIES = 3;
+
+    /**
+     * 进世界后等「界面退场、能收游戏按键」的上限。比 {@code ReceivingLevelScreen}
+     * 自身的 30 秒上限略长，保证那个界面到点自己关掉时这里一定等得到。
+     */
+    private static final long INPUT_READY_TIMEOUT_MS = 35_000L;
 
     private ClientGameFlow() {
     }
@@ -105,9 +115,23 @@ public final class ClientGameFlow {
         }
         // 等客户端真正拿到 level（进世界后还有一段加载）
         waitForClientLevel(minecraft, 30_000L);
+        // 「level/player 有了」不等于「能按键」：进世界时原版先铺一回事界面，
+        // 那面盖着的时候注入的键进不了 KeyMapping（见 InputReadiness）。
+        // 所以进世界的完成判据补上「界面退场」这一段，回 ok 就意味着键能收到。
+        if (!waitForInputReady(minecraft)) {
+            String screenName = ClientThread.callOnClient(() -> InputReadiness.screenName(Minecraft.getInstance()));
+            ScaffoldServer.LOGGER.warn("aiscaffold 进世界后 {}ms 内界面还没退场（{}），键位收不到键",
+                    INPUT_READY_TIMEOUT_MS, screenName);
+            Map<String, Object> out = error("input_not_ready", null);
+            out.put("world", world);
+            out.put("screen", screenName);
+            out.put("timeoutMs", INPUT_READY_TIMEOUT_MS);
+            return out;
+        }
         Map<String, Object> out = ok();
         out.put("joined", true);
         out.put("world", world);
+        out.put("inputReady", true);
         return out;
     }
 
@@ -182,12 +206,25 @@ public final class ClientGameFlow {
             return out;
         }
         waitForClientLevel(minecraft, 30_000L);
+        // 同上：world 建好了但 ReceivingLevelScreen 还盖着时，回 ok 就是假绿——
+        // 调用方以为能按键了，实际键会被那面吃掉。
+        if (!waitForInputReady(minecraft)) {
+            String screenName = ClientThread.callOnClient(() -> InputReadiness.screenName(Minecraft.getInstance()));
+            ScaffoldServer.LOGGER.warn("aiscaffold 建世界后 {}ms 内界面还没退场（{}），键位收不到键",
+                    INPUT_READY_TIMEOUT_MS, screenName);
+            Map<String, Object> out = error("input_not_ready", null);
+            out.put("world", finalName);
+            out.put("screen", screenName);
+            out.put("timeoutMs", INPUT_READY_TIMEOUT_MS);
+            return out;
+        }
         Map<String, Object> out = ok();
         out.put("world", finalName);
         out.put("requested", requested);
         out.put("gamemode", gameType.getName());
         out.put("seed", worldSeed);
         out.put("worldType", worldType == null ? "normal" : worldType.toLowerCase(Locale.ROOT));
+        out.put("inputReady", true);
         return out;
     }
 
@@ -273,6 +310,22 @@ public final class ClientGameFlow {
             }
             Thread.sleep(POLL_MS);
         }
+    }
+
+    /**
+     * 等「能收游戏按键」：世界、玩家在，且界面已退场（{@link InputReadiness#inputReady}）。
+     * 轮询真实状态，不靠 sleep 猜时长；超时就回 false 让调用方报错，不静默当成功。
+     */
+    private static boolean waitForInputReady(Minecraft minecraft) throws Exception {
+        long deadline = System.currentTimeMillis() + INPUT_READY_TIMEOUT_MS;
+        while (System.currentTimeMillis() < deadline) {
+            Boolean ready = ClientThread.callOnClient(() -> InputReadiness.inputReady(Minecraft.getInstance()));
+            if (Boolean.TRUE.equals(ready)) {
+                return true;
+            }
+            Thread.sleep(POLL_MS);
+        }
+        return false;
     }
 
     private static String currentWorldName(Minecraft minecraft) {

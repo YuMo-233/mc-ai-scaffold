@@ -41,6 +41,15 @@ public final class InputInjector {
     /** 按下到松开之间的等待 tick 数。 */
     private static final int PRESS_HOLD_TICKS = 1;
 
+    /**
+     * 等过渡加载界面退场的上限，与 {@code ReceivingLevelScreen} 自身的 30 秒上限对齐
+     * （它自己到点也会 {@code onClose()}，所以这个等待是有界的，不是无限重试）。
+     */
+    private static final long LOADING_WAIT_MS = 30_000L;
+
+    /** 等加载界面时的轮询间隔（毫秒）。 */
+    private static final long POLL_MS = 100L;
+
     private InputInjector() {
     }
 
@@ -222,44 +231,90 @@ public final class InputInjector {
             return out;
         }
         int code = glfwCode;
-        Minecraft minecraft = Minecraft.getInstance();
-        boolean hasScreen = ClientThread.callOnClient(() -> Minecraft.getInstance().screen != null);
-        if (hasScreen) {
-            ClientThread.callOnClient(() -> {
-                Screen current = Minecraft.getInstance().screen;
-                if (current != null) {
-                    current.keyPressed(code, 0, 0);
-                }
-                return null;
-            });
-            ClientThread.waitTicks(PRESS_HOLD_TICKS);
-            ClientThread.callOnClient(() -> {
-                Screen current = Minecraft.getInstance().screen;
-                if (current != null) {
-                    current.keyReleased(code, 0, 0);
-                }
-                return null;
-            });
-        } else {
-            ClientThread.callOnClient(() -> {
+        // 过渡加载界面（进世界那一刻的 ReceivingLevelScreen 等）会把键彻底吞掉：
+        // KeyboardHandler.keyPress 里 screen != null 就进不了 KeyMapping（见 InputReadiness）。
+        // 所以先等它退场再投键；等不到就明说，不假装投递成功。
+        String blockedBy = awaitLoadingScreenClear();
+        if (blockedBy != null) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", false);
+            out.put("error", "screen_loading");
+            out.put("key", rawKey == null ? null : rawKey.toUpperCase(Locale.ROOT));
+            out.put("code", code);
+            out.put("screen", blockedBy);
+            out.put("inputReady", false);
+            out.put("waitedMs", LOADING_WAIT_MS);
+            ScaffoldServer.LOGGER.warn("aiscaffold 按键 {} 没投出去：加载界面 {} 等了 {}ms 还没退",
+                    rawKey, blockedBy, LOADING_WAIT_MS);
+            return out;
+        }
+        // 按下与「投给谁」必须在同一次客户端线程调用里定：先读一次 screen 再按键的话，
+        // 两次之间界面冒出/消失都会让键投错地方（Item 149 的 TOCTOU）。
+        String mode = ClientThread.callOnClient(() -> {
+            Screen current = Minecraft.getInstance().screen;
+            if (current == null) {
                 long window = Minecraft.getInstance().getWindow().getWindow();
                 Minecraft.getInstance().keyboardHandler.keyPress(window, code, 0, 1, 0);
-                return null;
-            });
-            ClientThread.waitTicks(PRESS_HOLD_TICKS);
-            ClientThread.callOnClient(() -> {
+                return "keyboard";
+            }
+            current.keyPressed(code, 0, 0);
+            return "screen";
+        });
+        ClientThread.waitTicks(PRESS_HOLD_TICKS);
+        ClientThread.callOnClient(() -> {
+            Screen current = Minecraft.getInstance().screen;
+            if (current == null) {
                 long window = Minecraft.getInstance().getWindow().getWindow();
                 Minecraft.getInstance().keyboardHandler.keyPress(window, code, 0, 0, 0);
                 return null;
-            });
-        }
+            }
+            current.keyReleased(code, 0, 0);
+            return null;
+        });
         Map<String, Object> out = ok();
         out.put("key", rawKey == null ? null : rawKey.toUpperCase(Locale.ROOT));
         out.put("code", code);
-        out.put("mode", hasScreen ? "screen" : "keyboard");
+        out.put("mode", mode);
+        // inputReady=true 表示这次键真的进了键映射（== 走的是键盘那条路），
+        // 调用方不用再猜「mode=screen 到底是界面吃掉了还是界面自己处理了」。
+        out.put("inputReady", "keyboard".equals(mode));
         // 顺便把已绑定键的 KeyMapping 状态复位，防止卡在按下状态
-        resetKeyMappings(minecraft, code);
+        resetKeyMappings(Minecraft.getInstance(), code);
         return out;
+    }
+
+    /**
+     * 当前挡着的是过渡加载界面就等它退场（轮询状态，不是按毫秒数瞎等），
+     * 返回 {@code null} 表示此刻可以投键，否则返回挡住了的界面类名。
+     * <p>
+     * 三个加载界面（{@code ReceivingLevelScreen} / {@code LevelLoadingScreen} /
+     * {@code ProgressScreen}）都不消费游戏键位、{@code shouldCloseOnEsc()} 全为 false，
+     * 所以「等」不会错过任何用户可触发的动作；而它们都会自己退场
+     * （{@code ReceivingLevelScreen.tick()} 收到地形或满 30 秒就 {@code onClose()}）。
+     */
+    private static String awaitLoadingScreenClear() throws Exception {
+        String blockedBy = ClientThread.callOnClient(() -> {
+            Screen current = Minecraft.getInstance().screen;
+            return InputReadiness.isLoadingScreen(current) ? current.getClass().getName() : null;
+        });
+        if (blockedBy == null) {
+            return null;
+        }
+        long start = System.currentTimeMillis();
+        long deadline = start + LOADING_WAIT_MS;
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(POLL_MS);
+            Boolean cleared = ClientThread.callOnClient(() -> {
+                Screen current = Minecraft.getInstance().screen;
+                return current == null || !InputReadiness.isLoadingScreen(current);
+            });
+            if (Boolean.TRUE.equals(cleared)) {
+                ScaffoldServer.LOGGER.info("aiscaffold 加载界面 {} 已退场（等了 {}ms），继续按键",
+                        blockedBy, System.currentTimeMillis() - start);
+                return null;
+            }
+        }
+        return blockedBy;
     }
 
     private static void resetKeyMappings(Minecraft minecraft, int glfwCode) {
