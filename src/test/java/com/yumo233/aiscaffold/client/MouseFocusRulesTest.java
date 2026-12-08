@@ -145,6 +145,98 @@ class MouseFocusRulesTest {
     }
 
     // ------------------------------------------------------------------
+    // 3c. GLFW 系统边界的最后出口（MO-GRAB-1）
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("GLFW 边界：AI 态任何捕获请求都被压回 NORMAL，不管调用方是谁")
+    void glfwBoundarySuppressesCaptureForAi() {
+        // worldbox 近景段每帧 grabMouse() 的 DISABLED 请求
+        assertEquals(MouseFocusRules.GLFW_CURSOR_NORMAL,
+                MouseFocusRules.cursorModeAtGlfwBoundary(true, true, 0x34003));
+        // 任何其它非 NORMAL 档（如 HIDDEN 0x34002）同样压回
+        assertEquals(MouseFocusRules.GLFW_CURSOR_NORMAL,
+                MouseFocusRules.cursorModeAtGlfwBoundary(true, true, 0x34002));
+        // AI 态下窗口失焦与否不影响结果
+        assertEquals(MouseFocusRules.GLFW_CURSOR_NORMAL,
+                MouseFocusRules.cursorModeAtGlfwBoundary(true, false, 0x34003));
+    }
+
+    @Test
+    @DisplayName("GLFW 边界：人类聚焦零变化；人类失焦压回 NORMAL（谁没查焦点都拦得住）")
+    void glfwBoundaryKeepsHumanPlayAndCoversUnfocused() {
+        // 人类 + 聚焦：正常游玩（世界内抓取）原样透传
+        assertEquals(0x34003, MouseFocusRules.cursorModeAtGlfwBoundary(false, true, 0x34003));
+        assertEquals(0x34002, MouseFocusRules.cursorModeAtGlfwBoundary(false, true, 0x34002));
+        // 人类 + 失焦：第三方 mod 不查焦点就抓，边界照样不放行
+        assertEquals(MouseFocusRules.GLFW_CURSOR_NORMAL,
+                MouseFocusRules.cursorModeAtGlfwBoundary(false, false, 0x34003));
+    }
+
+    // ------------------------------------------------------------------
+    // 3b. 焦点 × 所有权决定 cursor mode（MO-FOCUS-1 / MO-FOCUS-2）
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("唯一放行捕获的组合：聚焦 + 人类 + 世界里 + 无界面")
+    void onlyFocusedHumanInWorldWithoutScreenMayCapture() {
+        assertTrue(MouseFocusRules.mayCaptureSystemCursor(false, true, true, true));
+
+        assertFalse(MouseFocusRules.mayCaptureSystemCursor(true, true, true, true),
+                "AI 态前台世界里也不能捕获系统光标");
+        assertFalse(MouseFocusRules.mayCaptureSystemCursor(false, false, true, true),
+                "后台/最小化的人类态不能捕获");
+        assertFalse(MouseFocusRules.mayCaptureSystemCursor(false, true, false, true),
+                "主菜单不能捕获");
+        assertFalse(MouseFocusRules.mayCaptureSystemCursor(false, true, true, false),
+                "开着界面（背包/聊天/标题）不能捕获");
+    }
+
+    @Test
+    @DisplayName("cursorModeForState：放行组合透传，其余全压 NORMAL")
+    void cursorModeFollowsFocusAndOwnership() {
+        int disabled = MouseFocusRules.GLFW_CURSOR_DISABLED;
+        int normal = MouseFocusRules.GLFW_CURSOR_NORMAL;
+
+        assertEquals(disabled,
+                MouseFocusRules.cursorModeForState(false, true, true, true, disabled),
+                "聚焦人类世界内：vanilla 抓取原样透传");
+
+        assertEquals(normal,
+                MouseFocusRules.cursorModeForState(true, true, true, true, disabled),
+                "AI 前台世界里：压成 NORMAL");
+        assertEquals(normal,
+                MouseFocusRules.cursorModeForState(false, false, true, true, disabled),
+                "人类后台世界里：压成 NORMAL（MO-FOCUS-1）");
+        assertEquals(normal,
+                MouseFocusRules.cursorModeForState(false, true, true, false, disabled),
+                "人类前台开着背包：压成 NORMAL");
+        assertEquals(normal,
+                MouseFocusRules.cursorModeForState(false, true, false, true, disabled),
+                "人类前台主菜单：压成 NORMAL");
+    }
+
+    @Test
+    @DisplayName("重新聚焦只给「人类 + 世界里 + 无界面」抓回，并修复后台陈旧字段")
+    void regrabOnlyHumanInWorldWithoutScreen() {
+        int normal = MouseFocusRules.GLFW_CURSOR_NORMAL;
+        int disabled = MouseFocusRules.GLFW_CURSOR_DISABLED;
+
+        assertTrue(MouseFocusRules.shouldRegrabOnFocusGained(false, true, true, false, normal));
+        assertTrue(MouseFocusRules.shouldRegrabOnFocusGained(false, true, true, true, normal),
+                "后台启动陈旧字段：mouseGrabbed=true 但系统其实 NORMAL，必须重抓");
+        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(false, true, true, true, disabled),
+                "字段与系统都已在抓取：不重复抓");
+
+        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(true, true, true, false, normal),
+                "AI 态重新聚焦不抓系统光标");
+        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(false, false, true, false, normal),
+                "主菜单重新聚焦不抓");
+        assertFalse(MouseFocusRules.shouldRegrabOnFocusGained(false, true, false, false, normal),
+                "界面打开中重新聚焦不抓");
+    }
+
+    // ------------------------------------------------------------------
     // 4. 接管按钮旁路 hitTest
     // ------------------------------------------------------------------
 
