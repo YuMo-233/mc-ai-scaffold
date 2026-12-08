@@ -92,6 +92,12 @@ mcgate 的 visual 槽是单机概念，云端 runner 上没有 owner.txt，aisca
 那是果不是因，先往前翻第一条 `Mod loading failures have occurred`）。本机调试不走这条
 workflow，窗口槽纪律不变。
 
+## 云端字体（CJK）
+
+云端已装 CJK 字体（`headless.sh` 里 `MC_PKGS` 含 `fonts-noto-cjk`），AUI 画的界面中文能正常出字形。
+如果文字仍显示成方块，先查是不是字体包没装上：看环境准备那一步的日志里
+「fontconfig 可见 CJK 字体条目」是不是 0（0 就是没装上）。
+
 ## 本机跑同一套脚本的两个坑（Windows / Git Bash）
 
 1. **调 Windows python 必须 `cygpath -w` 转路径**。Git Bash 里脚本位置是 `/c/...` 形式，
