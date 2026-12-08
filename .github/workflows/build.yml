@@ -64,6 +64,8 @@ jobs:
           name: aiscaffold-jar
           path: build/libs/aiscaffold-1.0.0.jar
           if-no-files-found: error
+          # jar 只是给下游取体积/内容用的中间产物，7 天足够；不要占满 artifact 配额。
+          retention-days: 7
   windows-selftest:
     runs-on: windows-latest
     steps:

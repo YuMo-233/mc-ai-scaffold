@@ -260,6 +260,8 @@ jobs:
           name: ${{ inputs.artifact_name != '' && inputs.artifact_name || format('visual-{0}-{1}', github.event.repository.name, github.run_number) }}
           path: ci-visual-out/
           if-no-files-found: warn
+          # 截图是诊断证据，不是归档物：7 天覆盖任何 PR 的验收周期。默认 90 天会撑爆 artifact 配额。
+          retention-days: 7
 
       - name: 失败时日志尾部
         if: failure()
