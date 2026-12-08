@@ -1,6 +1,7 @@
 ﻿# sync-mod-jar-selftest.ps1 -- sync-mod-jar.ps1 的自动验证（CI windows-selftest job 里跑）。
 # 造 3 个假工区（2 份旧 jar、1 份新 jar）+ 1 个 build/libs 诱饵，断言：
 #   真跑后 3 份 run/mods 全变成新 md5、诱饵一根毫毛没动、-DryRun 不写盘、-Target 越界被拒。
+# S6 另外经 mcadb.cmd launch 验证三态：缺 jar 自动补齐 / jar 落后只 warn 不写盘 / 已最新什么都不说。
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar-selftest.ps1
 # 退出码：0 = 全过；1 = 有断言失败。
 $ErrorActionPreference = 'Stop'
@@ -75,6 +76,19 @@ function Invoke-Sync([string[]]$SyncArgs) {
     return @{ Code = $code; Text = $text }
 }
 
+# mcadb.cmd 是 .cmd（自己会再拉一个 powershell 跑 payload），同样得走子进程；
+# 断言只看 ASCII 标记（warn: / auto-sync: / --sync-jar / summary 数字），中文只给人看。
+function Invoke-McadbLaunch([string]$Exe, [string]$Project) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Exe 'launch' '--project' $Project '--no-gate' '--force' '--timeout' '2' 2>&1
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prev }
+    $text = (@($out) | ForEach-Object { if ($null -eq $_) { '' } else { [string]$_ } }) -join "`n"
+    return @{ Code = $code; Text = $text }
+}
+
 function New-FixtureFile([string]$path, [string]$content) {
     $dir = Split-Path -Parent $path
     if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
@@ -82,6 +96,7 @@ function New-FixtureFile([string]$path, [string]$content) {
 }
 
 $script:Base = Join-Path ([IO.Path]::GetTempPath()) ('sync-mod-jar-selftest-' + [guid]::NewGuid().ToString('N'))
+$script:LBase = $null
 $oldText = 'OLD-JAR-PAYLOAD'
 $newText = 'NEW-JAR-PAYLOAD-v2'
 $decoyText = 'DECOY-BUILD-OUTPUT'
@@ -177,9 +192,92 @@ try {
     Check 'missing authoritative jar -> exit 1' ($r.Code -eq 1) ("code=" + $r.Code)
     Check 'says authoritative jar not found' ($r.Text -match 'authoritative jar not found') ''
     End-Test
+    # ---- S6) mcadb launch 不带 --sync-jar 的三态：
+    #   缺 jar -> 自动补齐；jar 落后 -> 只 warn 不写盘；jar 已最新 -> 两行提示都不出；
+    #   另加「找不到权威 jar -> 什么都不做」。假工区只有 stub gradlew，客户端永远起不来，
+    #   所以每次都按 5（没就绪）收尾——断言里写死 5，是为了让「launch 还会照常往下走」这件事也被盯住。
+    Begin-Test 'S6 mcadb launch jar freshness'
+    $script:LBase = Join-Path ([IO.Path]::GetTempPath()) ('sync-mod-jar-launch-' + [guid]::NewGuid().ToString('N'))
+    $fakeBin = Join-Path $script:LBase 'fakebin'
+    # 第二个假 bin 埋深一层：权威 jar 按「脚本目录上一级/build/libs」解析，深一层就没有权威 jar
+    $norepoBin = Join-Path $script:LBase 'norepo/fakebin'
+    foreach ($d in @($fakeBin, $norepoBin)) { [void][IO.Directory]::CreateDirectory($d) }
+    foreach ($b in @($fakeBin, $norepoBin)) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mcadb.cmd') -Destination (Join-Path $b 'mcadb.cmd') -Force
+        Copy-Item -LiteralPath $script:Script -Destination (Join-Path $b 'sync-mod-jar.ps1') -Force
+    }
+    $authJar = Join-Path $script:LBase 'build/libs/aiscaffold-1.0.0.jar'
+    New-FixtureFile $authJar $newText
+    $authMd5 = Get-Md5Of $authJar
+    Check 'authoritative jar readable' ($null -ne $authMd5) ''
+    Check 'no authoritative jar next to the deep fake bin' (-not [IO.File]::Exists((Join-Path $script:LBase 'norepo/build/libs/aiscaffold-1.0.0.jar'))) ''
+
+    $pA = Join-Path $script:LBase 'wsA'
+    $pB = Join-Path $script:LBase 'wsB'
+    $pC = Join-Path $script:LBase 'wsC'
+    $pD = Join-Path $script:LBase 'wsD'
+    $wsA = Join-Path $pA 'run/mods/aiscaffold-1.0.0.jar'
+    $wsB = Join-Path $pB 'run/mods/aiscaffold-1.0.0.jar'
+    $wsC = Join-Path $pC 'run/mods/aiscaffold-1.0.0.jar'
+    $wsD = Join-Path $pD 'run/mods/aiscaffold-1.0.0.jar'
+    New-FixtureFile $wsA $oldText
+    New-FixtureFile $wsC $newText
+    New-FixtureFile $wsD $oldText
+    [void][IO.Directory]::CreateDirectory((Join-Path $pB 'run/mods'))
+    # wsA 里放一份 build/libs 诱饵：证明 launch 这条路也只认 run/mods
+    $wsADecoy = Join-Path $pA 'build/libs/aiscaffold-1.0.0.jar'
+    New-FixtureFile $wsADecoy $decoyText
+    foreach ($w in @($pA, $pB, $pC, $pD)) {
+        New-FixtureFile (Join-Path $w 'gradlew.bat') "@echo off`r`nrem stub gradlew: never starts a client`r`n"
+    }
+    $oldL = Get-Md5Of $wsA
+    Check 'launch fixture: workspace jar != authoritative' ($oldL -ne $authMd5) ("old=$oldL auth=$authMd5")
+
+    $mcadb = Join-Path $fakeBin 'mcadb.cmd'
+    $mcadbNoAuth = Join-Path $norepoBin 'mcadb.cmd'
+
+    # A) jar 落后：只 warn，不覆盖
+    $rA = Invoke-McadbLaunch $mcadb $pA
+    Check 'A stale: exit 5 (stub client never ready)' ($rA.Code -eq 5) ("code=" + $rA.Code)
+    Check 'A stale: warn line printed' ($rA.Text -match 'warn:') ''
+    Check 'A stale: warn carries workspace md5' ($rA.Text -match ('jar md5=' + $oldL)) ''
+    Check 'A stale: warn carries authoritative md5' ($rA.Text -match $authMd5) ''
+    Check 'A stale: warn points at --sync-jar' ($rA.Text -match '--sync-jar') ''
+    Check 'A stale: no auto-sync' (-not ($rA.Text -match 'auto-sync:')) ''
+    Check 'A stale: jar NOT overwritten' ((Get-Md5Of $wsA) -eq $oldL) ("md5=" + (Get-Md5Of $wsA))
+    Check 'A stale: build/libs decoy untouched' ((Get-Md5Of $wsADecoy) -eq $decoyMd5) ''
+
+    # B) 缺 jar：自动补齐一次
+    $rB = Invoke-McadbLaunch $mcadb $pB
+    Check 'B missing: exit 5 (stub client never ready)' ($rB.Code -eq 5) ("code=" + $rB.Code)
+    Check 'B missing: jar created' ([IO.File]::Exists($wsB)) ''
+    Check 'B missing: jar at authoritative md5' ((Get-Md5Of $wsB) -eq $authMd5) ("md5=" + (Get-Md5Of $wsB))
+    Check 'B missing: auto-sync line printed' ($rB.Text -match 'auto-sync:') ''
+    Check 'B missing: auto-sync carries md5' ($rB.Text -match ('auto-sync:.*' + $authMd5)) ''
+    Check 'B missing: sync reported created=1' ($rB.Text -match 'created=1') ''
+    Check 'B missing: no warn line' (-not ($rB.Text -match 'warn:')) ''
+
+    # C) 已是最新：一个字都不打
+    $rC = Invoke-McadbLaunch $mcadb $pC
+    Check 'C fresh: exit 5 (stub client never ready)' ($rC.Code -eq 5) ("code=" + $rC.Code)
+    Check 'C fresh: no auto-sync' (-not ($rC.Text -match 'auto-sync:')) ''
+    Check 'C fresh: no warn' (-not ($rC.Text -match 'warn:')) ''
+    Check 'C fresh: jar untouched' ((Get-Md5Of $wsC) -eq $authMd5) ''
+
+    # D) 找不到权威 jar：退回改动前的行为，照常启动、什么都不做
+    $rD = Invoke-McadbLaunch $mcadbNoAuth $pD
+    Check 'D no auth: exit 5 (still launches)' ($rD.Code -eq 5) ("code=" + $rD.Code)
+    Check 'D no auth: no auto-sync' (-not ($rD.Text -match 'auto-sync:')) ''
+    Check 'D no auth: no warn' (-not ($rD.Text -match 'warn:')) ''
+    Check 'D no auth: stale jar untouched' ((Get-Md5Of $wsD) -eq $oldL) ("md5=" + (Get-Md5Of $wsD))
+
+    Check 'authoritative jar (build/libs) untouched' ((Get-Md5Of $authJar) -eq $authMd5) ''
+    End-Test
 } finally {
-    if ([IO.Directory]::Exists($script:Base)) {
-        try { Remove-Item -LiteralPath $script:Base -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    foreach ($b in @($script:Base, $script:LBase)) {
+        if ($b -and [IO.Directory]::Exists($b)) {
+            try { Remove-Item -LiteralPath $b -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        }
     }
 }
 

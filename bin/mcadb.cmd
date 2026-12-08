@@ -43,6 +43,8 @@ $script:Token   = $env:AISCAFFOLD_TOKEN
 $script:Port    = 0
 $script:OutFile = $null
 $script:RegPath = $null
+# 客户端加载的那份 jar 的名字。run/mods 里是它，权威 jar（build/libs）也叫它。
+$script:ModJarName = 'aiscaffold-1.0.0.jar'
 
 function Err([string]$m) { [Console]::Error.WriteLine($m) }
 
@@ -70,9 +72,9 @@ function Show-Help {
         '  -h, --help          显示本帮助',
         '',
         '说明:',
-        '  - 用 --sync-jar 可以把 jar 对齐到指定路径；不带这个开关时 launch 完全不碰 jar，',
-        '    也不会去猜或记录「上次用的是哪个 jar」。批量分发用 bin/sync-mod-jar.ps1，',
-        '    规则见 docs/mod-jar-distribution.md。',
+        '  - 用 --sync-jar 可以把 jar 对齐到指定路径；不带这个开关时 launch 不会覆盖已有 jar，',
+        '    但新工区 run/mods 缺 jar 会自动补齐一次（打一行 auto-sync），jar 落后只打一行',
+        '    warn、不动手。批量分发用 bin/sync-mod-jar.ps1，规则见 docs/mod-jar-distribution.md。',
         '',
         '退出码: 0 成功 / 1 参数错误 / 2 连不上 / 3 服务端 ok:false',
         '',
@@ -224,13 +226,21 @@ function Show-LaunchHelp {
         '等到 /api/health 返回 "ok":true -> 把真实客户端 PID 写进槽 -> 打印',
         '{"ok":true,"already":false,"serial":"...","port":...,"pid":...}，客户端继续在后台跑。',
         '',
-        '不带 --sync-jar 时 launch 完全不碰 run/mods，也不记录「上次用的是哪个 jar」：',
-        'jar 落后没有地方会报出来，判断「我这台是不是最新」只能比 md5（见 docs/mod-jar-distribution.md）。',
+        '不带 --sync-jar 时（默认行为，都在拿槽之前，只读不写已有 jar）：',
+        '  - 新工区 run/mods 里还没有 jar、而权威 jar（和 sync-mod-jar.ps1 同仓库的 build/libs/',
+        '    aiscaffold-1.0.0.jar）存在：自动对齐一次，打印',
+        '    auto-sync: 新工区 run/mods 缺 jar，已对齐到 <md5>；补不上就退 1，',
+        '    不起一个没加载 mod 的客户端。权威 jar 不存在就退回改动前的行为：照常启动、什么都不做。',
+        '  - jar 已存在但 md5 和权威 jar 不同：只打一行',
+        '    warn: 本工区 run/mods 的 jar md5=<x>，权威 jar 是 <y>（main <sha>）；要对齐就加 --sync-jar',
+        '    绝不自动覆盖（有人可能是故意锁旧版）。想对齐就显式加 --sync-jar。',
+        '  - 两条都不满足：一个字都不打；也不记录「上次用的是哪个 jar」。',
+        '  判断「我这台是不是最新」只能比 md5（见 docs/mod-jar-distribution.md）。',
         '',
         '默认就是「有别的客户端就拒绝」：扫描所有 java 进程，只要有一个开着窗口的 Minecraft',
         '客户端且不是本项目的，直接退出 6，不拿槽也不起客户端。',
         '',
-        '退出码: 0 成功 / 1 参数错误或找不到项目（含 --sync-jar 失败） / 4 窗口槽被占 / 5 客户端没就绪 /',
+        '退出码: 0 成功 / 1 参数错误或找不到项目（含 --sync-jar 失败、新工区自动补 jar 失败） / 4 窗口槽被占 / 5 客户端没就绪 /',
         '        6 已有别的客户端在跑，或 --no-gate 校验不通过',
         '启动记录: <project>/run/.mcadb-launch.json（stop 据此精确 PID 收尾）'
     )
@@ -540,7 +550,7 @@ function Invoke-SyncModJar([string]$ProjectDir, [string]$JarArg) {
         Err 'mcadb launch: --sync-jar 需要 bin/sync-mod-jar.ps1（和 mcadb.cmd 放在同一目录）'
         exit 1
     }
-    $target = Join-Path (Join-Path (Join-Path $ProjectDir 'run') 'mods') 'aiscaffold-1.0.0.jar'
+    $target = Join-Path (Join-Path (Join-Path $ProjectDir 'run') 'mods') $script:ModJarName
     # 必须另起进程跑：sync-mod-jar.ps1 结尾是 exit，直接 & 调用会把 mcadb 自己也 exit 掉。
     $syncArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath, '-Jar', $jarPath, '-Target', $target)
     $prev = $ErrorActionPreference
@@ -556,6 +566,73 @@ function Invoke-SyncModJar([string]$ProjectDir, [string]$JarArg) {
     if ($code -ne 0) {
         Err "mcadb launch: --sync-jar 失败（sync-mod-jar.ps1 退出码 $code），不启动客户端"
         exit 1
+    }
+}
+
+function Get-Md5OfFile([string]$Path) {
+    # 和 sync-mod-jar.ps1 同一个做法：本机 PS 5.1 的 PSModulePath 里混进了 PS7 的
+    # Microsoft.PowerShell.Utility，Get-FileHash 会报 CommandNotFound，所以自己算。
+    try {
+        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            $md5 = [Security.Cryptography.MD5]::Create()
+            try {
+                $bytes = $md5.ComputeHash($fs)
+                return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+            } finally { $md5.Dispose() }
+        } finally { $fs.Dispose() }
+    } catch { return $null }
+}
+
+function Resolve-AuthoritativeJar([string]$SyncScript) {
+    # 权威 jar 复用 sync-mod-jar.ps1 自己的 -Jar 默认值（脚本目录上一级的 build/libs），
+    # 不在这里新造路径常量、更不写死的仓库绝对路径：脚本被拷到别处，这里跟着走。
+    if (-not $SyncScript) { return $null }
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $SyncScript)
+    if (-not $repoRoot) { return $null }
+    $jar = Join-Path (Join-Path (Join-Path $repoRoot 'build') 'libs') $script:ModJarName
+    if ([IO.File]::Exists($jar)) { return $jar }
+    return $null
+}
+
+function Get-RefSha([string]$RepoRoot) {
+    # 只给 warn 行做注脚，取不到就返回 $null、整行照打；git 不在 PATH 也不许拦住 launch。
+    foreach ($ref in @('main', 'HEAD')) {
+        try {
+            $out = & git -C $RepoRoot rev-parse --short $ref 2>$null
+            $sha = ''
+            foreach ($o in @($out)) { if ($null -ne $o) { $sha = ([string]$o).Trim() } }
+            if ($sha -match '^[0-9a-f]{4,40}$') { return @{ Sha = $sha; Ref = $ref } }
+        } catch { }
+    }
+    return $null
+}
+
+function Invoke-JarFreshnessCheck([string]$ProjectDir, [string]$SyncScript) {
+    # 不带 --sync-jar 时的两条「提示」，都不改你现在「不覆盖已有 jar」的语义：
+    #   1) run/mods 里 jar 不存在（新工区第一次起客户端）+ 权威 jar 存在 → 自动对齐一次；
+    #      补不上就退 1：宁可报错，也不起一个没加载 mod 的客户端。
+    #   2) jar 存在但 md5 和权威 jar 不同 → 只 warn，绝不覆盖（有人可能是故意锁旧版）。
+    # 找不到 sync 脚本或权威 jar，就整段跳过（保持改动前的行为：照常启动，什么都不做）。
+    if (-not $SyncScript) { return }
+    $jarPath = Resolve-AuthoritativeJar $SyncScript
+    if (-not $jarPath) { return }
+    $target = Join-Path (Join-Path (Join-Path $ProjectDir 'run') 'mods') $script:ModJarName
+    $wantMd5 = Get-Md5OfFile $jarPath
+    if (-not $wantMd5) { return }
+    if (-not [IO.File]::Exists($target)) {
+        Invoke-SyncModJar $ProjectDir $jarPath
+        $nowMd5 = Get-Md5OfFile $target
+        [Console]::Out.WriteLine("auto-sync: 新工区 run/mods 缺 jar，已对齐到 $nowMd5")
+        return
+    }
+    $haveMd5 = Get-Md5OfFile $target
+    if ($haveMd5 -and $haveMd5 -ne $wantMd5) {
+        $note = ''
+        $repoRoot = Split-Path -Parent (Split-Path -Parent $SyncScript)
+        $r = Get-RefSha $repoRoot
+        if ($r) { $note = "（$($r.Ref) $($r.Sha)）" }
+        [Console]::Out.WriteLine("warn: 本工区 run/mods 的 jar md5=$haveMd5，权威 jar 是 $wantMd5$note；要对齐就加 --sync-jar")
     }
 }
 
@@ -807,10 +884,15 @@ function Invoke-Launch([string[]]$Arguments) {
         Err ('warn: 补 options.txt 的 onboardAccessibility:false 失败: ' + $_.Exception.Message)
     }
 
-    # ---- 4.6) --sync-jar: 启动前把本工区的 run/mods jar 对齐（只复制，不 rebuild）
-    # 放在拿槽之前：jar 复制失败就不该占槽，更不该起客户端（Invoke-SyncModJar 内部 exit 1）。
+    # ---- 4.6) jar 对齐（只复制，不 rebuild）。放在拿槽之前：jar 没弄对就不该占槽，
+    #      更不该起客户端（Invoke-SyncModJar 内部 exit 1）。
+    $syncScript = Find-SyncModJarScript
     if (-not [string]::IsNullOrWhiteSpace([string]$opt.SyncJar)) {
         Invoke-SyncModJar $project ([string]$opt.SyncJar)
+    } elseif ($syncScript) {
+        # 不带 --sync-jar：不覆盖已有 jar（可能有人故意锁旧版），只做两条提示——
+        # 新工区缺 jar 自动补齐一次；jar 落后只 warn 不动手。见 Invoke-JarFreshnessCheck。
+        Invoke-JarFreshnessCheck $project $syncScript
     }
 
     $holder = 'mcadb:' + (Split-Path -Leaf $project)
