@@ -77,3 +77,9 @@ jobs:
       - name: mcgate selftest
         run: powershell -NoProfile -ExecutionPolicy Bypass -File bin/mcgate-selftest.ps1
 
+      # jar 分发脚本的自检：临时假根目录造 3 个假工区（2 旧 1 新）+ 1 个 build/libs 诱饵，
+      # 断言真跑后 3 份 run/mods 全对齐、诱饵没动、-DryRun 不写盘、-Target 越界被拒。
+      # 用 powershell.exe（Windows PowerShell 5.1）跑，和 sync-mod-jar.ps1 注释里写的兼容基线一致。
+      - name: sync-mod-jar selftest
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar-selftest.ps1
+
