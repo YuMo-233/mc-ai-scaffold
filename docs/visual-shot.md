@@ -69,11 +69,33 @@ gh run download <run-id> -n visual-<仓库名>-<run-number> -D ci-visual-out
 里面是 `shots/*.png`、`timing.txt`、`png-stats.txt`、`client.log`。
 **图只存盘，不要用 Read 回看**（会话会被图片撑爆）；看数字。
 
+## 新仓库接入：先把产物保留期设成 7 天
+
+Actions 产物与日志的仓库默认保留期，新仓库是 **90 天**。接入云端拍图前先改成 7 天，
+否则截图、jar、客户端日志会长期占存储额度：
+
+```sh
+# 改成本仓库（把 <owner>/<repo> 换成实际仓库）
+gh api -X PUT repos/<owner>/<repo>/actions/permissions/artifact-and-log-retention -F days=7
+
+# 回读确认，应输出 {"days":7}
+gh api repos/<owner>/<repo>/actions/permissions/artifact-and-log-retention
+```
+
+- **默认值只管将来的上传**：已存在的产物保留原来的到期日，不会被改短（存量不追溯）。
+- `upload-artifact` 步骤里写 `retention-days` 可覆盖仓库默认值：本仓库 `build.yml` 与
+  `visual-shot.yml` 都显式写 7；worldbox 的 `visual-spike.yml` 例外用 14 天。
+- 不写 `retention-days` 的上传就吃仓库默认值。此前三个仓库默认全是 90 天，漏网的产物
+  （如 yumoai `build.yml` 的 `llama-server-log`）能躺三个月。
+- 额度：Actions 计算分钟对 public 仓库免费；Free 计划存储 500 MB（与 Packages 共池）。
+  官方计费文档把计量范围写在「私有仓库」下，但别把 public 仓库当无限。
+
 ## 新项目接入
 
-1. 复制上面的薄壳 workflow，改 `uses` 的版本、`scene`、`scenario`。
-2. 写自己的场景脚本；把本机 `run/options.txt` 抄一份（云端缺键会用内置默认值回填，像素一比就假红）。
-3. 手动跑一次，artifact 里应有 PNG + `png-stats.txt` + `timing.txt`，把第一轮
+1. 先把产物与日志默认保留期设成 7 天（见上一节）。
+2. 复制上面的薄壳 workflow，改 `uses` 的版本、`scene`、`scenario`。
+3. 写自己的场景脚本；把本机 `run/options.txt` 抄一份（云端缺键会用内置默认值回填，像素一比就假红）。
+4. 手动跑一次，artifact 里应有 PNG + `png-stats.txt` + `timing.txt`，把第一轮
    `unique_colors / nonblack_ratio / mean_brightness` 记成该项目基线。
 
 同技术栈（NeoForge 1.21 + MDG）半天能出第一张云图；不同加载器或 MC 版本另做一次 spike。
