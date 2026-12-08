@@ -49,6 +49,10 @@ public final class ClientState {
         // Q6 靶子：自绘界面替身（/aiscaffoldclient aui）收到了多少文本和点击。
         // 字段只增不改，替身没开时是 {open:false, typed:"", clicks:0}。
         entry.put("selfDrawn", SelfDrawnTestScreen.snapshot());
+        // Item 149：现在按游戏键能不能进 KeyMapping。加载世界的过渡界面（ReceivingLevelScreen 等）
+        // 盖着时为 false，那一刻注入的键会被界面吞掉 —— 调用方要看这个字段，不要靠 sleep 猜。
+        entry.put("inputReady", InputReadiness.inputReady(minecraft));
+        entry.put("loadingScreen", InputReadiness.isLoadingScreen(screen));
         return entry;
     }
 
