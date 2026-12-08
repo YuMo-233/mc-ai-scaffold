@@ -60,6 +60,7 @@ function Show-Help {
         '  mcadb [-s <id>] ui                        当前界面 (GET /api/screen/ui)',
         '  mcadb [-s <id>] control [ai|human]        读/写接管状态 (GET|POST /api/control)',
         '  mcadb launch [--project <目录>] [--port <n>]  拿窗口槽并起客户端（详见 mcadb launch --help）',
+        '  mcadb launch [--sync-jar <jar>]           启动前把本工区 run/mods 里的 jar 对齐到 <jar>（只复制不构建）',
         '  mcadb stop [--project <目录>] [--port <n>]    停掉 launch 起的客户端并还槽（详见 mcadb stop --help）',
         '',
         '选项:',
@@ -67,6 +68,11 @@ function Show-Help {
         '  -o, --out <file>    截图保存路径（shot 专用）',
         '  -t, --token <tok>   HTTP token（默认取 AISCAFFOLD_TOKEN 环境变量）',
         '  -h, --help          显示本帮助',
+        '',
+        '说明:',
+        '  - 用 --sync-jar 可以把 jar 对齐到指定路径；不带这个开关时 launch 完全不碰 jar，',
+        '    也不会去猜或记录「上次用的是哪个 jar」。批量分发用 bin/sync-mod-jar.ps1，',
+        '    规则见 docs/mod-jar-distribution.md。',
         '',
         '退出码: 0 成功 / 1 参数错误 / 2 连不上 / 3 服务端 ok:false',
         '',
@@ -197,6 +203,7 @@ function Show-LaunchHelp {
         '  mcadb launch [--project <目录>] [--port <n>] [--hold <分钟>]',
         '               [--timeout <秒>] [--gate <mcgate.cmd>] [--wait]',
         '               [--no-gate --gate-holder <名字>] [--force]',
+        '               [--sync-jar <jar>]',
         '',
         '选项:',
         '  --project <dir>    Gradle 项目目录（省略时从当前目录向上找 gradlew.bat + build.gradle）',
@@ -209,15 +216,21 @@ function Show-LaunchHelp {
         '  --force            危险：绕过唯一客户端保护（有别的客户端也照起）和 --no-gate 校验',
         '  --gate <path>      指定 mcgate.cmd 路径（优先于 MCGATE_CMD / mcadb.json / PATH）',
         '  --wait             前台守着：每 20 分钟 mcgate renew，客户端退出后 mcgate release',
+        '  --sync-jar <jar>   启动前把本工区 run/mods/aiscaffold-1.0.0.jar 对齐到 <jar>：',
+        '                     只复制、绝不重新构建（rebuild 慢几分钟还会和 Gradle daemon 打架）；',
+        '                     工区里还没有这个 jar 就新建；复制失败就退 1、一个客户端都不起',
         '',
         '默认行为（后台）：确认全机没有别的客户端 -> 拿到槽 -> 起 gradlew runClient ->',
         '等到 /api/health 返回 "ok":true -> 把真实客户端 PID 写进槽 -> 打印',
         '{"ok":true,"already":false,"serial":"...","port":...,"pid":...}，客户端继续在后台跑。',
         '',
+        '不带 --sync-jar 时 launch 完全不碰 run/mods，也不记录「上次用的是哪个 jar」：',
+        'jar 落后没有地方会报出来，判断「我这台是不是最新」只能比 md5（见 docs/mod-jar-distribution.md）。',
+        '',
         '默认就是「有别的客户端就拒绝」：扫描所有 java 进程，只要有一个开着窗口的 Minecraft',
         '客户端且不是本项目的，直接退出 6，不拿槽也不起客户端。',
         '',
-        '退出码: 0 成功 / 1 参数错误或找不到项目 / 4 窗口槽被占 / 5 客户端没就绪 /',
+        '退出码: 0 成功 / 1 参数错误或找不到项目（含 --sync-jar 失败） / 4 窗口槽被占 / 5 客户端没就绪 /',
         '        6 已有别的客户端在跑，或 --no-gate 校验不通过',
         '启动记录: <project>/run/.mcadb-launch.json（stop 据此精确 PID 收尾）'
     )
@@ -504,6 +517,48 @@ function Invoke-Mcgate([string]$Exe, [string[]]$Arguments) {
     return [PSCustomObject]@{ Code = $code; Lines = $lines; Text = ($lines -join "`n") }
 }
 
+function Find-SyncModJarScript {
+    # 分发脚本和 mcadb.cmd 是同一个 bin/ 里的兄弟；mcadb 自己跑在 %TEMP%，靠引导阶段的
+    # MCADB_SELF_DIR 找回来（和 Find-Mcgate 同一个办法）。
+    if (-not [string]::IsNullOrWhiteSpace($env:MCADB_SELF_DIR)) {
+        $cand = Join-Path $env:MCADB_SELF_DIR 'sync-mod-jar.ps1'
+        if (Test-Path -LiteralPath $cand) { return $cand }
+    }
+    return $null
+}
+
+function Invoke-SyncModJar([string]$ProjectDir, [string]$JarArg) {
+    # --sync-jar：只从给定 jar 复制，绝不 rebuild。rebuild 要几分钟，还会和正在跑的
+    # Gradle daemon 抢锁；用户要的是「对齐到我已经有的那份 jar」，不是「重新造一份」。
+    $jarPath = Get-FullPath $JarArg
+    if (-not $jarPath -or -not [IO.File]::Exists($jarPath)) {
+        Err "mcadb launch: --sync-jar 找不到 jar: $JarArg"
+        exit 1
+    }
+    $scriptPath = Find-SyncModJarScript
+    if (-not $scriptPath) {
+        Err 'mcadb launch: --sync-jar 需要 bin/sync-mod-jar.ps1（和 mcadb.cmd 放在同一目录）'
+        exit 1
+    }
+    $target = Join-Path (Join-Path (Join-Path $ProjectDir 'run') 'mods') 'aiscaffold-1.0.0.jar'
+    # 必须另起进程跑：sync-mod-jar.ps1 结尾是 exit，直接 & 调用会把 mcadb 自己也 exit 掉。
+    $syncArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath, '-Jar', $jarPath, '-Target', $target)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & powershell.exe @syncArgs 2>&1
+        $code = $LASTEXITCODE
+    } catch {
+        Err ('mcadb launch: --sync-jar 调用失败: ' + $_.Exception.Message)
+        exit 1
+    } finally { $ErrorActionPreference = $prev }
+    foreach ($o in @($out)) { if ($null -ne $o) { [Console]::Out.WriteLine([string]$o) } }
+    if ($code -ne 0) {
+        Err "mcadb launch: --sync-jar 失败（sync-mod-jar.ps1 退出码 $code），不启动客户端"
+        exit 1
+    }
+}
+
 function Invoke-GateRelease([string]$Holder, [string]$GateOverride) {
     if ([string]::IsNullOrWhiteSpace($Holder)) { return }
     $gate = Find-Mcgate $GateOverride
@@ -613,7 +668,7 @@ function Test-RecordGateUsed($rec) {
 function Invoke-Launch([string[]]$Arguments) {
     $opt = @{
         Project = $null; Port = 0; Hold = 180; Timeout = 0; NoGate = $false; Gate = $null; Wait = $false
-        GateHolder = $null; Force = $false
+        GateHolder = $null; Force = $false; SyncJar = $null
     }
     $k = 0
     while ($k -lt $Arguments.Count) {
@@ -634,6 +689,8 @@ function Invoke-Launch([string[]]$Arguments) {
         elseif ($a -eq '--gate') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --gate 缺少参数'; exit 1 }; $opt.Gate = [string]$Arguments[$k] }
         elseif ($a -like '--gate=*') { $opt.Gate = $a.Substring(7) }
         elseif ($a -eq '--wait') { $opt.Wait = $true }
+        elseif ($a -eq '--sync-jar') { $k++; if ($k -ge $Arguments.Count) { Err 'mcadb launch: --sync-jar 缺少参数'; exit 1 }; $opt.SyncJar = [string]$Arguments[$k] }
+        elseif ($a -like '--sync-jar=*') { $opt.SyncJar = $a.Substring(11) }
         else { Err "mcadb launch: 未知参数: $a"; exit 1 }
         $k++
     }
@@ -748,6 +805,12 @@ function Invoke-Launch([string[]]$Arguments) {
         }
     } catch {
         Err ('warn: 补 options.txt 的 onboardAccessibility:false 失败: ' + $_.Exception.Message)
+    }
+
+    # ---- 4.6) --sync-jar: 启动前把本工区的 run/mods jar 对齐（只复制，不 rebuild）
+    # 放在拿槽之前：jar 复制失败就不该占槽，更不该起客户端（Invoke-SyncModJar 内部 exit 1）。
+    if (-not [string]::IsNullOrWhiteSpace([string]$opt.SyncJar)) {
+        Invoke-SyncModJar $project ([string]$opt.SyncJar)
     }
 
     $holder = 'mcadb:' + (Split-Path -Leaf $project)

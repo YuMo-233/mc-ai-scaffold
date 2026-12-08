@@ -1,0 +1,64 @@
+# aiscaffold jar 怎么发到各工区
+
+结论先行：**客户端只认 `<project>/run/mods/aiscaffold-1.0.0.jar`**，这个 jar 靠脚本分发，云端流水线不读本机的它。脚手架 main 前进以后，落后不会有人报出来，只能比 md5 才知道。
+
+## 1. 客户端加载的是哪个 jar
+
+`gradlew runClient`（ModDevGradle）加载的是 `<project>/run/mods/` 下的 jar，**不是** `build/libs/aiscaffold-1.0.0.jar`，也不是 `build/moddev/`。`run/mods/` 里那份不会自己跟着 main 走，所以全机几十份工区的 jar 会长期停在旧版本，而且没有任何地方会报警。
+
+## 2. 云端不读本机 jar
+
+`visual-shot.yml` 按 `scaffold_ref` tag 自己 checkout + 构建再拍图，所以云端拍图不受本机 `run/mods` 影响。**只有本机跑客户端才需要这件事。**
+
+## 3. 两条命令
+
+批量分发（全机所有工区）：
+
+```powershell
+# 先看会改哪些（不写盘）
+powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar.ps1 -DryRun
+
+# 真改：把各工区 run/mods 里的 jar 对齐到权威 jar
+powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar.ps1 -Jar <权威 jar>
+```
+
+- `-Jar <path>`：权威 jar。省略时用本仓库 `build/libs/aiscaffold-1.0.0.jar`（要先 `./gradlew build`，否则可能是旧的）。
+- `-Root <dir>`：搜索根，可重复（`-Root A -Root B`）。默认 `C:\Users\Administrator\orca\workspaces` 和 `D:\app`。
+- `-DryRun`：只打印表格，一个字节都不写。
+- `-Target <path>`：只对齐这几个精确目标（可重复，文件不存在就新建），给了它就忽略 `-Root`。
+- 只认 `*/run/mods/aiscaffold-1.0.0.jar` 这一种路径；`build/libs/`、`build/moddev/` 永远不碰（给 `-Target` 指到它们外面会直接退 1）。
+- 退出码：`0` 全部一致或没找到目标；`1` 参数错或权威 jar 不存在；`2` 至少一份覆盖失败（末尾列失败项）。
+
+单工区（启动前顺手对齐）：
+
+```powershell
+bin\mcadb.cmd launch --project <目录> --sync-jar <权威 jar>
+```
+
+`--sync-jar` 只做「从给定 jar 复制到本工区 `run/mods`」，**绝不 rebuild**（rebuild 慢几分钟，还会和正在跑的 Gradle daemon 打架）。复制失败就退 1，一个客户端都不起、槽也不占。**不带 `--sync-jar` 时 launch 完全不碰 `run/mods`**，也不会记录「上次用的是哪个 jar」——别猜，什么都不做。
+
+## 4. 怎么判断「我这台是不是最新」
+
+唯一可靠的办法是**比 md5**，别看时间戳、别看版本号（jar 里的版本字符串不随构建变）。
+
+Git Bash（Linux/WSL 侧同理，把前两个路径换成你的搜索根）：
+
+```bash
+find /c/Users/Administrator/orca/workspaces /d/app -path "*/run/mods/*" -name aiscaffold-1.0.0.jar -exec md5sum {} +
+```
+
+PowerShell（和 `sync-mod-jar.ps1 -DryRun` 同一套判据）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar.ps1 -DryRun
+```
+
+拿上面那份权威 jar 的 md5（`md5sum build/libs/aiscaffold-1.0.0.jar`）和表里的 `new md5` 对：不相等的就是落后项，`same` 的就是已经对齐。表里 `targets=N` 就是全机份数，和 `find` 数出来的份数应当一致。
+
+## 5. 自检
+
+`bin/sync-mod-jar-selftest.ps1`（CI 的 `windows-selftest` job 里跑）造 3 个假工区（2 份旧 jar、1 份新 jar）+ 1 个 `build/libs/` 诱饵，断言：真跑后 3 份 `run/mods` 全变成新 md5、诱饵一根毫毛没动、`-DryRun` 不写盘、`-Target` 指到 `run/mods` 外会被拒。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar-selftest.ps1
+```
