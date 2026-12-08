@@ -1,7 +1,7 @@
 ﻿# sync-mod-jar-selftest.ps1 -- sync-mod-jar.ps1 的自动验证（CI windows-selftest job 里跑）。
 # 造 3 个假工区（2 份旧 jar、1 份新 jar）+ 1 个 build/libs 诱饵，断言：
 #   真跑后 3 份 run/mods 全变成新 md5、诱饵一根毫毛没动、-DryRun 不写盘、-Target 越界被拒。
-# S6 另外经 mcadb.cmd launch 验证三态：缺 jar 自动补齐 / jar 落后只 warn 不写盘 / 已最新什么都不说。
+# S6 另外经 mcadb.cmd launch 验证：缺 jar 自动补齐 / 落后自动覆盖 / 落后 +`.keep` 跳过 / 已最新什么都不说。
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar-selftest.ps1
 # 退出码：0 = 全过；1 = 有断言失败。
 $ErrorActionPreference = 'Stop'
@@ -192,10 +192,11 @@ try {
     Check 'missing authoritative jar -> exit 1' ($r.Code -eq 1) ("code=" + $r.Code)
     Check 'says authoritative jar not found' ($r.Text -match 'authoritative jar not found') ''
     End-Test
-    # ---- S6) mcadb launch 不带 --sync-jar 的三态：
-    #   缺 jar -> 自动补齐；jar 落后 -> 只 warn 不写盘；jar 已最新 -> 两行提示都不出；
-    #   另加「找不到权威 jar -> 什么都不做」。假工区只有 stub gradlew，客户端永远起不来，
-    #   所以每次都按 5（没就绪）收尾——断言里写死 5，是为了让「launch 还会照常往下走」这件事也被盯住。
+    # ---- S6) mcadb launch 不带 --sync-jar 的自跟版：
+    #   缺 jar -> 自动补齐；落后且无 .keep -> 自动覆盖成权威 md5；落后且有 .keep -> 只打 keep 不覆盖；
+    #   已最新 -> 两行提示都不出；另加「找不到权威 jar -> 什么都不做」。假工区只有 stub gradlew，
+    #   客户端永远起不来，所以每次都按 5（没就绪）收尾——断言里写死 5，是为了让「launch 还会照常
+    #   往下走」这件事也被盯住。
     Begin-Test 'S6 mcadb launch jar freshness'
     $script:LBase = Join-Path ([IO.Path]::GetTempPath()) ('sync-mod-jar-launch-' + [guid]::NewGuid().ToString('N'))
     $fakeBin = Join-Path $script:LBase 'fakebin'
@@ -213,21 +214,26 @@ try {
     Check 'no authoritative jar next to the deep fake bin' (-not [IO.File]::Exists((Join-Path $script:LBase 'norepo/build/libs/aiscaffold-1.0.0.jar'))) ''
 
     $pA = Join-Path $script:LBase 'wsA'
+    $pK = Join-Path $script:LBase 'wsK'
     $pB = Join-Path $script:LBase 'wsB'
     $pC = Join-Path $script:LBase 'wsC'
     $pD = Join-Path $script:LBase 'wsD'
     $wsA = Join-Path $pA 'run/mods/aiscaffold-1.0.0.jar'
+    $wsK = Join-Path $pK 'run/mods/aiscaffold-1.0.0.jar'
     $wsB = Join-Path $pB 'run/mods/aiscaffold-1.0.0.jar'
     $wsC = Join-Path $pC 'run/mods/aiscaffold-1.0.0.jar'
     $wsD = Join-Path $pD 'run/mods/aiscaffold-1.0.0.jar'
     New-FixtureFile $wsA $oldText
+    New-FixtureFile $wsK $oldText
     New-FixtureFile $wsC $newText
     New-FixtureFile $wsD $oldText
+    # wsK 的 .keep 是空文件：存在即拒绝自动覆盖
+    New-FixtureFile ($wsK + '.keep') ''
     [void][IO.Directory]::CreateDirectory((Join-Path $pB 'run/mods'))
     # wsA 里放一份 build/libs 诱饵：证明 launch 这条路也只认 run/mods
     $wsADecoy = Join-Path $pA 'build/libs/aiscaffold-1.0.0.jar'
     New-FixtureFile $wsADecoy $decoyText
-    foreach ($w in @($pA, $pB, $pC, $pD)) {
+    foreach ($w in @($pA, $pK, $pB, $pC, $pD)) {
         New-FixtureFile (Join-Path $w 'gradlew.bat') "@echo off`r`nrem stub gradlew: never starts a client`r`n"
     }
     $oldL = Get-Md5Of $wsA
@@ -236,16 +242,33 @@ try {
     $mcadb = Join-Path $fakeBin 'mcadb.cmd'
     $mcadbNoAuth = Join-Path $norepoBin 'mcadb.cmd'
 
-    # A) jar 落后：只 warn，不覆盖
+    # A1) jar 落后、没有 .keep：自动覆盖成权威 jar
     $rA = Invoke-McadbLaunch $mcadb $pA
-    Check 'A stale: exit 5 (stub client never ready)' ($rA.Code -eq 5) ("code=" + $rA.Code)
-    Check 'A stale: warn line printed' ($rA.Text -match 'warn:') ''
-    Check 'A stale: warn carries workspace md5' ($rA.Text -match ('jar md5=' + $oldL)) ''
-    Check 'A stale: warn carries authoritative md5' ($rA.Text -match $authMd5) ''
-    Check 'A stale: warn points at --sync-jar' ($rA.Text -match '--sync-jar') ''
-    Check 'A stale: no auto-sync' (-not ($rA.Text -match 'auto-sync:')) ''
-    Check 'A stale: jar NOT overwritten' ((Get-Md5Of $wsA) -eq $oldL) ("md5=" + (Get-Md5Of $wsA))
-    Check 'A stale: build/libs decoy untouched' ((Get-Md5Of $wsADecoy) -eq $decoyMd5) ''
+    Check 'A1 stale: exit 5 (stub client never ready)' ($rA.Code -eq 5) ("code=" + $rA.Code)
+    Check 'A1 stale: auto-sync line printed' ($rA.Text -match 'auto-sync:') ''
+    Check 'A1 stale: auto-sync carries old md5' ($rA.Text -match ('auto-sync:.*' + $oldL)) ''
+    Check 'A1 stale: auto-sync carries authoritative md5' ($rA.Text -match ('auto-sync:.*' + $authMd5)) ''
+    Check 'A1 stale: no keep line' (-not ($rA.Text -match 'keep:')) ''
+    Check 'A1 stale: no warn line' (-not ($rA.Text -match 'warn:')) ''
+    Check 'A1 stale: jar now at authoritative md5' ((Get-Md5Of $wsA) -eq $authMd5) ("md5=" + (Get-Md5Of $wsA))
+    Check 'A1 stale: build/libs decoy untouched' ((Get-Md5Of $wsADecoy) -eq $decoyMd5) ''
+
+    # A2) jar 落后、有 .keep：不覆盖，只打一行 keep
+    $rK = Invoke-McadbLaunch $mcadb $pK
+    Check 'A2 keep: exit 5 (stub client never ready)' ($rK.Code -eq 5) ("code=" + $rK.Code)
+    Check 'A2 keep: keep line printed' ($rK.Text -match 'keep:') ''
+    Check 'A2 keep: keep line names the marker' ($rK.Text -match '\.jar\.keep') ''
+    Check 'A2 keep: no auto-sync' (-not ($rK.Text -match 'auto-sync:')) ''
+    Check 'A2 keep: no warn line' (-not ($rK.Text -match 'warn:')) ''
+    Check 'A2 keep: jar stays at old md5' ((Get-Md5Of $wsK) -eq $oldL) ("md5=" + (Get-Md5Of $wsK))
+
+    # A3) 已是最新：一个字都不打
+    $rC = Invoke-McadbLaunch $mcadb $pC
+    Check 'A3 fresh: exit 5 (stub client never ready)' ($rC.Code -eq 5) ("code=" + $rC.Code)
+    Check 'A3 fresh: no auto-sync' (-not ($rC.Text -match 'auto-sync:')) ''
+    Check 'A3 fresh: no keep' (-not ($rC.Text -match 'keep:')) ''
+    Check 'A3 fresh: no warn' (-not ($rC.Text -match 'warn:')) ''
+    Check 'A3 fresh: jar untouched' ((Get-Md5Of $wsC) -eq $authMd5) ''
 
     # B) 缺 jar：自动补齐一次
     $rB = Invoke-McadbLaunch $mcadb $pB
@@ -257,17 +280,11 @@ try {
     Check 'B missing: sync reported created=1' ($rB.Text -match 'created=1') ''
     Check 'B missing: no warn line' (-not ($rB.Text -match 'warn:')) ''
 
-    # C) 已是最新：一个字都不打
-    $rC = Invoke-McadbLaunch $mcadb $pC
-    Check 'C fresh: exit 5 (stub client never ready)' ($rC.Code -eq 5) ("code=" + $rC.Code)
-    Check 'C fresh: no auto-sync' (-not ($rC.Text -match 'auto-sync:')) ''
-    Check 'C fresh: no warn' (-not ($rC.Text -match 'warn:')) ''
-    Check 'C fresh: jar untouched' ((Get-Md5Of $wsC) -eq $authMd5) ''
-
     # D) 找不到权威 jar：退回改动前的行为，照常启动、什么都不做
     $rD = Invoke-McadbLaunch $mcadbNoAuth $pD
     Check 'D no auth: exit 5 (still launches)' ($rD.Code -eq 5) ("code=" + $rD.Code)
     Check 'D no auth: no auto-sync' (-not ($rD.Text -match 'auto-sync:')) ''
+    Check 'D no auth: no keep' (-not ($rD.Text -match 'keep:')) ''
     Check 'D no auth: no warn' (-not ($rD.Text -match 'warn:')) ''
     Check 'D no auth: stale jar untouched' ((Get-Md5Of $wsD) -eq $oldL) ("md5=" + (Get-Md5Of $wsD))
 
