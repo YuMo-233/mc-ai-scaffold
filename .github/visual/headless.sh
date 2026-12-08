@@ -40,8 +40,53 @@ for pkg in "${MC_PKGS[@]}"; do
 done
 if [ ${#NEED_PKGS[@]} -gt 0 ]; then
   echo "缺：${NEED_PKGS[*]}"
-  sudo apt-get update -qq
-  sudo apt-get install -y --no-install-recommends "${NEED_PKGS[@]}"
+  # 抗抖动：runner 拉 archive.ubuntu.com 偶尔掉到 64.8 kB/s（实测整步卡 19 分 56 秒），
+  # 加超时与重试让 apt 自己重连，别整轮卡死。Keep-Downloaded-Packages 保证 deb 留在
+  # /var/cache/apt/archives 里，回填缓存用。
+  APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Keep-Downloaded-Packages=true)
+  # deb 缓存：Actions 每轮都是新机器，只有 actions/cache 能把上一轮下载的 .deb 带过来
+  # （workflow 里 path: ~/.visual-deb-cache 的那一步）。本脚本只管复用与回填。
+  # fonts-noto-cjk 一个包就 61.2 MB，这部分别再每轮现下。
+  DEB_CACHE="${HOME}/.visual-deb-cache"
+  mkdir -p "$DEB_CACHE" 2>/dev/null || true
+
+  # 命中判据：缺失的每个包在缓存里都有对应 deb（文件名形如 <包名>_<版本>_<架构>.deb）
+  DEB_CACHE_READY=1
+  for pkg in "${NEED_PKGS[@]}"; do
+    if ! compgen -G "${DEB_CACHE}/${pkg}_*.deb" >/dev/null; then
+      DEB_CACHE_READY=0
+      break
+    fi
+  done
+
+  DEB_VIA_CACHE=0
+  if [ "$DEB_CACHE_READY" -eq 1 ]; then
+    # 命中：deb 拷回 apt 下载目录，只拉索引（约 3 秒），安装不再联网下载包体
+    if sudo cp -f "${DEB_CACHE}"/*.deb /var/cache/apt/archives/ 2>/dev/null \
+      && sudo apt-get update -qq "${APT_OPTS[@]}" \
+      && sudo apt-get install -y --no-install-recommends --no-download "${APT_OPTS[@]}" "${NEED_PKGS[@]}"; then
+      echo "deb 缓存命中：$(find "$DEB_CACHE" -maxdepth 1 -name '*.deb' | wc -l) 个包，跳过下载"
+      DEB_VIA_CACHE=1
+    else
+      # 缓存里的 deb 与索引对不上（仓库更新过）等：按未缓存处理，重新拉一次
+      echo "deb 缓存失效，回退 apt"
+    fi
+  fi
+
+  if [ "$DEB_VIA_CACHE" -eq 0 ]; then
+    # 未命中：先只下载 deb（含依赖）存进缓存，再照常安装；任一环节失败就退回纯 apt
+    if sudo apt-get update -qq "${APT_OPTS[@]}" \
+      && sudo apt-get install -y --no-install-recommends --download-only "${APT_OPTS[@]}" "${NEED_PKGS[@]}" \
+      && sudo cp -f /var/cache/apt/archives/*.deb "${DEB_CACHE}/"; then
+      # 上面是 sudo 拷的，文件属 root；改回当前用户，免得下一步 actions/cache 打包时读不到
+      sudo chown -R "$(id -u):$(id -g)" "$DEB_CACHE" 2>/dev/null || true
+      echo "deb 缓存未命中：已下载并存入缓存（$(find "$DEB_CACHE" -maxdepth 1 -name '*.deb' | wc -l) 个 deb）"
+    else
+      echo "deb 缓存失效，回退 apt"
+      sudo apt-get update -qq "${APT_OPTS[@]}" || true
+    fi
+    sudo apt-get install -y --no-install-recommends "${APT_OPTS[@]}" "${NEED_PKGS[@]}"
+  fi
 else
   echo "系统包齐全，跳过 apt"
 fi
