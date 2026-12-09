@@ -33,7 +33,6 @@ public final class ScaffoldConfigReport {
      * 里的配置段一一对应，方便人对着文件看。
      */
     public record Values(boolean httpEnabled, int httpPort, String httpToken, int schedulerMaxTasks,
-                         boolean gateGuard,
                          boolean autoConfirmExperimentalWorld,
                          boolean autoDismissBlockingScreens) {
     }
@@ -76,12 +75,11 @@ public final class ScaffoldConfigReport {
                 + "，port=" + values.httpPort()
                 + "，token=" + tokenText(values.httpToken()));
         out.add("[AI Scaffold] 生效值 [scheduler]：maxTasks=" + values.schedulerMaxTasks());
-        out.add("[AI Scaffold] 生效值 [client]：gateGuard=" + on(values.gateGuard())
-                + "，autoConfirmExperimentalWorld=" + on(values.autoConfirmExperimentalWorld())
+        out.add("[AI Scaffold] 生效值 [client]：autoConfirmExperimentalWorld=" + on(values.autoConfirmExperimentalWorld())
                 + "，autoDismissBlockingScreens=" + on(values.autoDismissBlockingScreens()));
 
         out.add("[AI Scaffold] 改完怎么生效：保存文件即可，不用手动 /reload —— NeoForge 监听到文件变化会自己重载，");
-        out.add("[AI Scaffold]             上面这些开关都是每次使用时现读快照，重载完立刻生效（gateGuard 只在启动那一刻读，例外见下）。");
+        out.add("[AI Scaffold]             上面这些开关都是每次使用时现读快照，重载完立刻生效。");
         out.add("[AI Scaffold]             只有 [http] 的 port / token / enabled 需要重启客户端或服务端：");
         out.add("[AI Scaffold]             HTTP 服务在启动阶段才拉起，端口在那一步绑死 127.0.0.1，token 也是那时读的。");
         return out;

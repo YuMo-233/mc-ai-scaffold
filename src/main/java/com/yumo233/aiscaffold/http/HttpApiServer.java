@@ -54,21 +54,14 @@ public final class HttpApiServer implements HttpHandler {
 
     private final int requestedPort;
     private final String token;
-    private final ActivityStamp activity;
 
     private HttpServer server;
     private ExecutorService executor;
     private volatile int boundPort = -1;
 
     public HttpApiServer(int port, String token) {
-        this(port, token, ActivityStamp.defaultStamp());
-    }
-
-    /** 单测用：注入可替换的活动戳（或者干脆给你一个不落盘的）。 */
-    HttpApiServer(int port, String token, ActivityStamp activity) {
         this.requestedPort = port;
         this.token = token == null ? "" : token.trim();
-        this.activity = activity;
     }
 
     // ------------------------------------------------------------------
@@ -156,14 +149,6 @@ public final class HttpApiServer implements HttpHandler {
 
     @Override
     public void handle(HttpExchange exchange) {
-        // 每个请求（含 /api/health 自己）到达分发器时先打活动戳：
-        // mcgate 用「最近一次请求时间」判视觉槽是不是占着没人用。
-        // 这道信号绝不能反过来影响服务：touch() 内部已吞掉写失败，这里再兜一层 Throwable。
-        try {
-            activity.touch();
-        } catch (Throwable ignored) {
-            // 活动戳只是旁路信号，失败就当没这回事
-        }
         try {
             dispatch(exchange);
         } catch (AbortedRequest ignored) {
@@ -300,9 +285,6 @@ public final class HttpApiServer implements HttpHandler {
         map.put("client", ScaffoldServer.isClientAvailable());
         map.put("instance", ScaffoldServer.instanceId());
         map.put("functions", ScaffoldApi.size());
-        // 活动时间戳：lastRequestMs 是最近一次 HTTP 请求的 epoch 毫秒（读不到给 0），
-        // activityFile 是落盘文件的绝对路径。只加字段，不动既有字段。
-        activity.putHealthFields(map);
         return map;
     }
 

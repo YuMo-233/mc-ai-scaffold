@@ -2,7 +2,7 @@
 
 无显卡机器上拍 Minecraft 画面的 reusable workflow：ubuntu-latest + Xvfb + Mesa llvmpipe
 起一个开发态客户端，通过本模组的 HTTP 接口摆场景、拍 PNG、出统计数字。
-本机 visual 槽只留给人眼观感、手感调参、合并前真机终验。
+本机客户端只留给人眼观感、手感调参、合并前真机终验。
 
 ## 调用方长什么样
 
@@ -105,14 +105,6 @@ gh api repos/<owner>/<repo>/actions/permissions/artifact-and-log-retention
 每加一个画面特性，同一个 PR 里加一条场景（固定种子 / 固定机位 / 干净帧 + 结构判据），跑一次出基线。
 云端独有渲染差异设 30 分钟排查上限，超时就记「云端已知差异」改结构判据或留本机，
 **不为软件渲染改产品渲染**。
-
-## 云端与本机窗口槽的关系
-
-reusable workflow 在 job 级设了 `JAVA_TOOL_OPTIONS=-Daiscaffold.gateGuard=off`：
-mcgate 的 visual 槽是单机概念，云端 runner 上没有 owner.txt，aiscaffold 的 GateGuard
-会让 mod 加载直接失败（后续连锁报 `Mod with id c2me_client_uncapvd not found in ModList`，
-那是果不是因，先往前翻第一条 `Mod loading failures have occurred`）。本机调试不走这条
-workflow，窗口槽纪律不变。
 
 ## 云端字体（CJK）
 

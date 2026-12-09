@@ -231,7 +231,6 @@ public final class ScaffoldCommand {
                 snapshot.httpPort(),
                 snapshot.httpToken(),
                 snapshot.schedulerMaxTasks(),
-                snapshot.clientGateGuard(),
                 snapshot.clientAutoConfirmExperimentalWorld(),
                 snapshot.clientAutoDismissBlockingScreens());
         List<String> lines = new ArrayList<>(ScaffoldConfigReport.lines(FMLPaths.CONFIGDIR.get(), values));

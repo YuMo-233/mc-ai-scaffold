@@ -29,8 +29,6 @@ public final class ScaffoldConfig {
     public static final ModConfigSpec.IntValue SCHEDULER_MAX_TASKS;
     public static final ModConfigSpec.BooleanValue CLIENT_FORCE_NO_PAUSE;
     public static final ModConfigSpec.BooleanValue CLIENT_SOUND_ENABLED;
-    public static final ModConfigSpec.BooleanValue CLIENT_GATE_GUARD;
-    public static final ModConfigSpec.ConfigValue<String> CLIENT_GATE_ROOT;
     public static final ModConfigSpec.BooleanValue CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD;
     public static final ModConfigSpec.BooleanValue CLIENT_AUTO_DISMISS_BLOCKING_SCREENS;
 
@@ -70,18 +68,6 @@ public final class ScaffoldConfig {
         CLIENT_SOUND_ENABLED = builder
                 .comment("接管按钮的悬停 / 点击 / 状态切换提示音。关掉后一处都不播（调试静音用）。")
                 .define("soundEnabled", true);
-        CLIENT_GATE_GUARD = builder
-                .comment("【启动护栏】启动时自检 mcgate 窗口坑位，占不到就拒绝进游戏。",
-                        "背景：同机只许一个客户端，visual 槽（visual-1）只有一个。",
-                        "绕过 mcadb 直接 gradlew runClient 会完全不经过闸门，于是同机出现第二个客户端。",
-                        "打开后：读 <gateRoot>/visual-1/owner.txt，没有/kind 不是 visual/rundir 对不上/deadline 过期 → 拒绝启动。",
-                        "关掉（false）后正常进游戏，只打一条 WARN。本机自己开发客户端时请关掉。",
-                        "也可以用 JVM 参数 -Daiscaffold.gateGuard=off 临时关掉。")
-                .define("gateGuard", true);
-        CLIENT_GATE_ROOT = builder
-                .comment("mcgate 的根目录（里面有 visual-1/owner.txt）。",
-                        "留空 = 按 -Dmcgate.root → 环境变量 MCGATE_ROOT → C:\\Users\\Administrator\\.mc-dev-gate → %LOCALAPPDATA%\\mc-dev-gate 的顺序探测。")
-                .define("gateRoot", "");
         CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD = builder
                 .comment("【无人值守】自动确认原版「实验性存档」弹窗（Worlds using Experimental Settings are not supported）。",
                         "我们注册了 worldbox:sandbox 维度，存档 level.dat 里 WasModded=1、confirmedExperimentalSettings=0，",
@@ -107,12 +93,11 @@ public final class ScaffoldConfig {
     /** 一份不可变配置快照。 */
     public record Snapshot(boolean httpEnabled, int httpPort, String httpToken, int schedulerMaxTasks,
                            boolean clientForceNoPause, boolean clientSoundEnabled,
-                           boolean clientGateGuard, String clientGateRoot,
                            boolean clientAutoConfirmExperimentalWorld,
                            boolean clientAutoDismissBlockingScreens) {
     }
 
-    private static final Snapshot DEFAULT = new Snapshot(true, 25599, "", 1000, true, true, true, "", true, true);
+    private static final Snapshot DEFAULT = new Snapshot(true, 25599, "", 1000, true, true, true, true);
 
     private static volatile Snapshot snapshot = DEFAULT;
 
@@ -131,8 +116,6 @@ public final class ScaffoldConfig {
                     SCHEDULER_MAX_TASKS.get(),
                     CLIENT_FORCE_NO_PAUSE.get(),
                     CLIENT_SOUND_ENABLED.get(),
-                    CLIENT_GATE_GUARD.get(),
-                    CLIENT_GATE_ROOT.get() == null ? "" : CLIENT_GATE_ROOT.get().trim(),
                     CLIENT_AUTO_CONFIRM_EXPERIMENTAL_WORLD.get(),
                     CLIENT_AUTO_DISMISS_BLOCKING_SCREENS.get()
             );

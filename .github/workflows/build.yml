@@ -31,7 +31,7 @@ jobs:
       - name: 去掉本机专用的 org.gradle.java.home
         run: sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
 
-      # 单测（含 G-ACT-2 的 ActivityStampTest）在这里真跑。
+      # 单测（含 HTTP API 那组）在这里真跑。
       # --no-build-cache：确保每次都真正执行，而不是复用 build cache 里的旧结果。
       - name: Unit tests
         run: ./gradlew test --no-build-cache --console=plain
@@ -55,7 +55,7 @@ jobs:
           # 用 -Z1（只列条目名）：unzip -l 的表头里也有 ".jar" 字样，会把计数带偏。
           echo "nested_jars=$(unzip -Z1 "$JAR" | grep -c '\.jar$' || true)"
           echo "class_count=$(unzip -Z1 "$JAR" | grep -c '\.class$' || true)"
-          unzip -l "$JAR" | grep -E 'ActivityStamp|HttpApiServer' || true
+          unzip -l "$JAR" | grep -E 'HttpApiServer' || true
 
       # 把 jar 传出来：本地不跑 build（单测/构建一律走 CI），体积与内容只能从这里取。
       - name: 上传 jar
@@ -71,11 +71,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      # 坑位脚本的自检：临时假根目录跑六组断言（acquire/status/renew/release/空闲回收/坏 rundir）。
-      # 用 Windows PowerShell 5.1（powershell.exe）跑，和用户双击 .cmd 时同一套语义。
-      - name: mcgate selftest
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File bin/mcgate-selftest.ps1
 
       # jar 分发脚本的自检：临时假根目录造 3 个假工区（2 旧 1 新）+ 1 个 build/libs 诱饵，
       # 断言真跑后 3 份 run/mods 全对齐、诱饵没动、-DryRun 不写盘、-Target 越界被拒。
