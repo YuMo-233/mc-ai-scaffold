@@ -1,0 +1,19 @@
+name: tmp-visual-probe
+
+# 临时实拍薄壳：只在本分支待一轮，跑完连同场景脚本 / 判据脚本一起删掉，不进 PR。
+# 用 ./ 开头调同仓库的可复用工作流，跑的就是当前分支这份 visual-shot.yml 本体。
+on:
+  workflow_dispatch:
+    inputs:
+      scene:
+        description: '临时实拍场景'
+        required: true
+        type: string
+
+jobs:
+  shot:
+    uses: ./.github/workflows/visual-shot.yml
+    with:
+      scene: ${{ inputs.scene }}
+      scenario: .github/visual/tmp-boot-shot.sh
+      gate_script: .github/visual/tmp-boot-gate.sh
