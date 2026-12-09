@@ -2,6 +2,8 @@ name: tmp-visual-probe
 
 # 临时实拍薄壳：只在本分支待一轮，跑完连同场景脚本 / 判据脚本一起删掉，不进 PR。
 # 用 ./ 开头调同仓库的可复用工作流，跑的就是当前分支这份 visual-shot.yml 本体。
+# workflow_dispatch 只认默认分支（这个文件不在 main 上，gh workflow run 直接 404），
+# 所以再加一个 push 触发，从本分支直接跑。
 on:
   workflow_dispatch:
     inputs:
@@ -9,11 +11,17 @@ on:
         description: '临时实拍场景'
         required: true
         type: string
+  push:
+    branches:
+      - YuMo-233/drop-window-slot
 
 jobs:
   shot:
     uses: ./.github/workflows/visual-shot.yml
     with:
-      scene: ${{ inputs.scene }}
+      scene: tmp-boot
       scenario: .github/visual/tmp-boot-shot.sh
       gate_script: .github/visual/tmp-boot-gate.sh
+      # 工具层这轮就指本分支：工具层 jar 同时也是被加载的模组，指分支才能保证
+      # 跑的和验的是同一份代码，不会退回 tag 上还带着护栏的旧 jar。
+      scaffold_ref: YuMo-233/drop-window-slot
