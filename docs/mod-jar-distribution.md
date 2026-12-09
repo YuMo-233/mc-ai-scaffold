@@ -35,9 +35,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar.ps1 -Jar <�
 bin\mcadb.cmd launch --project <目录> --sync-jar <权威 jar>
 ```
 
-`--sync-jar` 只做「从给定 jar 复制到本工区 `run/mods`」，**绝不 rebuild**（rebuild 慢几分钟，还会和正在跑的 Gradle daemon 打架）。复制失败就退 1，一个客户端都不起、槽也不占。
+`--sync-jar` 只做「从给定 jar 复制到本工区 `run/mods`」，**绝不 rebuild**（rebuild 慢几分钟，还会和正在跑的 Gradle daemon 打架）。复制失败就退 1，一个客户端都不起。
 
-不带 `--sync-jar` 时也有这些事会发生（都在拿窗口槽**之前**，权威 jar = 和 `sync-mod-jar.ps1` 同仓库的 `build/libs/aiscaffold-1.0.0.jar`）：
+不带 `--sync-jar` 时也有这些事会发生（都在起客户端**之前**，权威 jar = 和 `sync-mod-jar.ps1` 同仓库的 `build/libs/aiscaffold-1.0.0.jar`）：
 
 | 情况 | launch 做什么 | 输出 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar.ps1 -DryRun
 
 ## 5. 自检
 
-`bin/sync-mod-jar-selftest.ps1`（CI 的 `windows-selftest` job 里跑）造 3 个假工区（2 份旧 jar、1 份新 jar）+ 1 个 `build/libs/` 诱饵，断言：真跑后 3 份 `run/mods` 全变成新 md5、诱饵一根毫毛没动、`-DryRun` 不写盘、`-Target` 指到 `run/mods` 外会被拒。最后一组经 `bin/mcadb.cmd launch`（假 gradlew，不占窗口槽）覆盖：jar 缺失 → 自动补齐、jar 落后无 `.keep` → 自动覆盖成权威 md5、jar 落后有 `.keep` → 只打 `keep:` 不覆盖、jar 已最新 → 提示都不出；再补一个「权威 jar 不存在 → 什么都不做、照常启动」。
+`bin/sync-mod-jar-selftest.ps1`（CI 的 `windows-selftest` job 里跑）造 3 个假工区（2 份旧 jar、1 份新 jar）+ 1 个 `build/libs/` 诱饵，断言：真跑后 3 份 `run/mods` 全变成新 md5、诱饵一根毫毛没动、`-DryRun` 不写盘、`-Target` 指到 `run/mods` 外会被拒。最后一组经 `bin/mcadb.cmd launch`（假 gradlew）覆盖：jar 缺失 → 自动补齐、jar 落后无 `.keep` → 自动覆盖成权威 md5、jar 落后有 `.keep` → 只打 `keep:` 不覆盖、jar 已最新 → 提示都不出；再补一个「权威 jar 不存在 → 什么都不做、照常启动」。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File bin/sync-mod-jar-selftest.ps1

@@ -22,9 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ScaffoldConfigReportTest {
 
-    /** 面板用的典型值：HTTP 开着、端口默认、token 空、三个客户端开关都开。 */
+    /** 面板用的典型值：HTTP 开着、端口默认、token 空、两个客户端开关都开。 */
     private static final ScaffoldConfigReport.Values OPEN = new ScaffoldConfigReport.Values(
-            true, 25599, "", 1000, true, true, true);
+            true, 25599, "", 1000, true, true);
 
     @TempDir
     Path tmp;
@@ -66,13 +66,12 @@ class ScaffoldConfigReportTest {
     @DisplayName("各开关的生效值逐项打出来")
     void outputShowsEffectiveValues() {
         ScaffoldConfigReport.Values mixed = new ScaffoldConfigReport.Values(
-                false, 25621, "", 42, true, false, true);
+                false, 25621, "", 42, false, true);
         String text = joined(ScaffoldConfigReport.lines(tmp, mixed));
 
         assertTrue(text.contains("enabled=false"), "实际：\n" + text);
         assertTrue(text.contains("port=25621"), "实际：\n" + text);
         assertTrue(text.contains("maxTasks=42"), "实际：\n" + text);
-        assertTrue(text.contains("gateGuard=true"), "实际：\n" + text);
         assertTrue(text.contains("autoConfirmExperimentalWorld=false"), "实际：\n" + text);
         assertTrue(text.contains("autoDismissBlockingScreens=true"), "实际：\n" + text);
         assertTrue(text.contains("token=空"), "空 token 要写「空」而不是留白，实际：\n" + text);
@@ -82,7 +81,7 @@ class ScaffoldConfigReportTest {
     @DisplayName("token 设了就只说「已设置」，不能把明文打到聊天栏")
     void outputNeverPrintsTokenValue() {
         ScaffoldConfigReport.Values withToken = new ScaffoldConfigReport.Values(
-                true, 25599, "s3cr3t-token", 1000, true, true, true);
+                true, 25599, "s3cr3t-token", 1000, true, true);
         String text = joined(ScaffoldConfigReport.lines(tmp, withToken));
 
         assertTrue(text.contains("已设置"), "实际：\n" + text);
