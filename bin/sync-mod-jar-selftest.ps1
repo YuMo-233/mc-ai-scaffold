@@ -82,7 +82,7 @@ function Invoke-McadbLaunch([string]$Exe, [string]$Project) {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $out = & $Exe 'launch' '--project' $Project '--no-gate' '--force' '--timeout' '2' 2>&1
+        $out = & $Exe 'launch' '--project' $Project '--timeout' '2' 2>&1
         $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $prev }
     $text = (@($out) | ForEach-Object { if ($null -eq $_) { '' } else { [string]$_ } }) -join "`n"
