@@ -25,6 +25,7 @@ out/
 .sts4-cache
 bin/*
 !bin/mcadb.cmd
+!bin/mcadb/
 !**/src/**/bin/
 
 ### VS Code ###
