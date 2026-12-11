@@ -205,6 +205,8 @@ try {
     foreach ($d in @($fakeBin, $norepoBin)) { [void][IO.Directory]::CreateDirectory($d) }
     foreach ($b in @($fakeBin, $norepoBin)) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mcadb.cmd') -Destination (Join-Path $b 'mcadb.cmd') -Force
+        # mcadb.cmd 只是入口，实现在同目录的 mcadb\ 里；少了它入口会以退出码 2 直接拒绝。
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mcadb') -Destination (Join-Path $b 'mcadb') -Recurse -Force
         Copy-Item -LiteralPath $script:Script -Destination (Join-Path $b 'sync-mod-jar.ps1') -Force
     }
     $authJar = Join-Path $script:LBase 'build/libs/aiscaffold-1.0.0.jar'
